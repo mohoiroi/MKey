@@ -1557,18 +1557,26 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
     );
     draw_divider(mem_dc, 0, header_h + tab_h - 1, w, pal.surface_border);
 
+    let hook_ok = data.state.hook_active.load(Ordering::SeqCst);
+    let header_status = if !hook_ok {
+        "Bộ gõ đang tạm dừng"
+    } else if cfg.vietnamese_enabled {
+        "Đang gõ Tiếng Việt"
+    } else {
+        "Đang gõ Tiếng Anh"
+    };
     draw_text(
         mem_dc,
-        "MKey",
+        header_status,
         RECT {
             left: pad,
             top: data.s(10),
-            right: w - data.s(184),
+            right: w - data.s(176),
             bottom: data.s(32),
         },
         data.fonts.title,
         pal.text_primary,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
     let sub = format!("{}  ·  {}", cfg.input_method.label(), cfg.hotkey.label());
@@ -1991,7 +1999,7 @@ unsafe fn draw_input_tab(
         pal,
         RECT { left: g2.left + data.s(6), top: g2.top + data.s(4), right: g2.right - data.s(6), bottom: g2.top + data.s(4) + row_h },
         "Bỏ dấu tự do",
-        "Đặt dấu ở bất kỳ vị trí nào (VD: toanf → toàn, nguoiwf → người)",
+        "Đặt dấu ở bất kỳ vị trí nào trong từ",
         cfg.free_tone_placement,
         UiAction::ToggleFreeTone,
     );
@@ -2003,7 +2011,7 @@ unsafe fn draw_input_tab(
         pal,
         RECT { left: g2.left + data.s(6), top: g2.top + data.s(6) + row_h, right: g2.right - data.s(6), bottom: g2.top + data.s(6) + row_h * 2 },
         "Gõ nhanh Quick Telex",
-        "cc→ch, gg→gi, kk→kh, nn→ng, pp→ph, qq→qu, tt→th",
+        "Tự động ghép phụ âm kép (cc→ch, nn→ng, tt→th...)",
         cfg.quick_telex,
         UiAction::ToggleQuickTelex,
     );
@@ -2015,7 +2023,7 @@ unsafe fn draw_input_tab(
         pal,
         RECT { left: g2.left + data.s(6), top: g2.top + data.s(8) + row_h * 2, right: g2.right - data.s(6), bottom: g2.bottom - data.s(4) },
         "Tự khôi phục từ tiếng Anh",
-        "Giữ nguyên từ tiếng Anh (word, class, server, meet, boxes...)",
+        "Tự trả nguyên gốc khi gõ từ tiếng Anh",
         cfg.smart_english_restore,
         UiAction::ToggleSmartRestore,
     );
@@ -2362,13 +2370,18 @@ unsafe fn draw_utilities_tab(
     };
     draw_rounded_card(hdc, g1, data.s(10), pal.surface_bg, pal.surface_border);
 
+    let smart_desc = if remembered > 0 {
+        format!("Lưu chế độ gõ riêng từng ứng dụng ({} app)", remembered)
+    } else {
+        "Lưu chế độ gõ riêng cho từng ứng dụng".to_string()
+    };
     draw_clickable_toggle_row(
         hdc,
         data,
         pal,
         RECT { left: g1.left + data.s(6), top: g1.top + data.s(4), right: g1.right - data.s(6), bottom: g1.top + data.s(4) + row_h },
         "Tự nhớ Việt / Anh theo ứng dụng",
-        &format!("Ghi nhớ riêng VS Code, Chrome, Zalo... (đang nhớ {} app)", remembered),
+        &smart_desc,
         cfg.smart_switch_key,
         UiAction::ToggleSmartSwitch,
     );
@@ -2398,8 +2411,8 @@ unsafe fn draw_utilities_tab(
         data,
         pal,
         RECT { left: g1.left + data.s(6), top: g1.top + data.s(6) + row_h, right: g1.right - data.s(6), bottom: g1.top + data.s(6) + row_h * 2 },
-        "Âm thanh thông báo chuyển ngôn ngữ",
-        "Phát âm báo nhẹ êm tai mỗi khi chuyển Việt / Anh",
+        "Âm thanh chuyển ngôn ngữ",
+        "Phát âm báo nhẹ khi đổi Việt / Anh",
         cfg.switch_sound,
         UiAction::ToggleSwitchSound,
     );
@@ -2410,8 +2423,8 @@ unsafe fn draw_utilities_tab(
         data,
         pal,
         RECT { left: g1.left + data.s(6), top: g1.top + data.s(7) + row_h * 2, right: g1.right - data.s(6), bottom: g1.top + data.s(7) + row_h * 3 },
-        "Tự viết hoa chữ cái đầu câu",
-        "Viết hoa sau dấu chấm (.) + Space hoặc xuống dòng Enter",
+        "Tự viết hoa đầu câu",
+        "Tự động viết hoa sau dấu kết câu và xuống dòng",
         cfg.auto_capitalize_sentence,
         UiAction::ToggleAutoCapSentence,
     );
@@ -2422,8 +2435,8 @@ unsafe fn draw_utilities_tab(
         data,
         pal,
         RECT { left: g1.left + data.s(6), top: g1.top + data.s(8) + row_h * 3, right: g1.right - data.s(6), bottom: g1.top + data.s(8) + row_h * 4 },
-        "Sửa lỗi gợi ý trình duyệt & Excel",
-        "Chèn ký tự rỗng 0x202F phá gợi ý autocomplete thanh địa chỉ",
+        "Sửa lỗi gợi ý trình duyệt",
+        "Khắc phục lỗi tự điền trên trình duyệt và Excel",
         cfg.fix_recommend_browser,
         UiAction::ToggleFixBrowser,
     );
@@ -2434,8 +2447,8 @@ unsafe fn draw_utilities_tab(
         data,
         pal,
         RECT { left: g1.left + data.s(6), top: g1.top + data.s(9) + row_h * 4, right: g1.right - data.s(6), bottom: g1.bottom - data.s(4) },
-        "Sửa lỗi riêng cho Chromium",
-        "Dùng Shift + Left cho Chrome, Edge, Brave, Cốc Cốc",
+        "Tương thích Chromium",
+        "Tối ưu gõ dấu cho Chrome, Edge, Brave, Cốc Cốc",
         cfg.fix_chromium_browser,
         UiAction::ToggleFixChromium,
     );
@@ -2491,7 +2504,7 @@ unsafe fn draw_utilities_tab(
         pal,
         RECT { left: g2.left + data.s(6), top: r1_top, right: g2.right - data.s(6), bottom: r1_top + sys_row_h },
         "Khởi động cùng Windows",
-        "Tự động chạy MKey mỗi khi đăng nhập Windows",
+        "Tự động mở MKey khi đăng nhập",
         cfg.run_with_windows,
         UiAction::ToggleRunWithWindows,
     );
@@ -2502,8 +2515,8 @@ unsafe fn draw_utilities_tab(
         data,
         pal,
         RECT { left: g2.left + data.s(6), top: r1_top + sys_row_h + data.s(2), right: g2.right - data.s(6), bottom: g2.bottom - data.s(4) },
-        "Ẩn xuống khay hệ thống khi mở",
-        "Khởi chạy trực tiếp ở chế độ nền",
+        "Ẩn xuống khay khi mở",
+        "Khởi chạy ẩn trực tiếp ở khay hệ thống",
         cfg.start_minimized,
         UiAction::ToggleStartMinimized,
     );
@@ -2523,7 +2536,7 @@ unsafe fn draw_utilities_tab(
 
     draw_text(
         hdc,
-        "Xuất / Nhập cài đặt (.json)",
+        "Xuất & nhập cấu hình",
         RECT { left: g3.left + pad_x, top: g3.top + data.s(12), right: g3.right - pad_x, bottom: g3.top + data.s(31) },
         data.fonts.body_bold,
         pal.text_primary,
@@ -2531,7 +2544,7 @@ unsafe fn draw_utilities_tab(
     );
     draw_text(
         hdc,
-        "Sao lưu hoặc khôi phục toàn bộ kiểu gõ, phím tắt, gõ tắt & ứng dụng",
+        "Sao lưu hoặc khôi phục thiết lập qua tệp JSON",
         RECT { left: g3.left + pad_x, top: g3.top + data.s(31), right: g3.right - pad_x, bottom: g3.top + data.s(48) },
         data.fonts.caption,
         pal.text_secondary,
