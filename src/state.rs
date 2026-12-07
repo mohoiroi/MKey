@@ -90,14 +90,24 @@ impl SharedState {
         self.notify_ui_refresh();
     }
 
-    /// Bật/tắt nhanh chế độ Tiếng Việt (từ phím tắt, Tray hoặc UI) và ghi nhớ theo app đang focus.
+    /// Bật/tắt nhanh chế độ Tiếng Việt (từ Tray hoặc UI — không phát âm thanh).
     pub fn toggle_vietnamese(&self, active_exe: Option<&str>) -> bool {
         let next = !self.config.read().vietnamese_enabled;
-        self.set_vietnamese(next, active_exe)
+        self.set_vietnamese_inner(next, active_exe, false)
     }
 
-    /// Đặt trực tiếp chế độ Tiếng Việt (`true`) hoặc Tiếng Anh (`false`).
+    /// Bật/tắt nhanh chế độ Tiếng Việt bằng phím tắt (phát âm báo nếu bật `switch_sound`).
+    pub fn toggle_vietnamese_via_hotkey(&self, active_exe: Option<&str>) -> bool {
+        let next = !self.config.read().vietnamese_enabled;
+        self.set_vietnamese_inner(next, active_exe, true)
+    }
+
+    /// Đặt trực tiếp chế độ Tiếng Việt (`true`) hoặc Tiếng Anh (`false`) từ giao diện (không phát âm thanh).
     pub fn set_vietnamese(&self, enabled: bool, active_exe: Option<&str>) -> bool {
+        self.set_vietnamese_inner(enabled, active_exe, false)
+    }
+
+    fn set_vietnamese_inner(&self, enabled: bool, active_exe: Option<&str>, from_hotkey: bool) -> bool {
         let should_play_sound;
         {
             let mut cfg = self.config.write();
@@ -105,7 +115,7 @@ impl SharedState {
                 return enabled;
             }
             cfg.vietnamese_enabled = enabled;
-            should_play_sound = cfg.switch_sound;
+            should_play_sound = from_hotkey && cfg.switch_sound;
             if cfg.smart_switch_key {
                 let mut sm = self.smart_switch.lock();
                 let updated = match active_exe {

@@ -261,7 +261,7 @@ impl VietEngine {
         let mut undone_command = false;
 
         let can_try_command =
-            !self.config.smart_english_restore || is_valid_partial_syllable(&self.rendered);
+            !self.config.spell_check || is_valid_partial_syllable(&self.rendered);
 
         if can_try_command {
             if let Some(cmd) = parse_command(
@@ -270,7 +270,8 @@ impl VietEngine {
                 ch,
                 shift_held,
             ) {
-                if self.config.smart_english_restore
+                if self.config.spell_check
+                    && self.config.smart_english_restore
                     && self.vowel_typed_after_tone
                     && matches!(cmd, KeyCommand::Tone(_))
                 {
@@ -315,9 +316,7 @@ impl VietEngine {
 
                 match outcome {
                     ApplyOutcome::Applied => {
-                        if !self.config.smart_english_restore
-                            || is_valid_partial_syllable(&candidate)
-                        {
+                        if !self.config.spell_check || is_valid_partial_syllable(&candidate) {
                             if matches!(
                                 cmd,
                                 KeyCommand::TelexW { .. } | KeyCommand::StandaloneBracket(_)
@@ -359,11 +358,11 @@ impl VietEngine {
             reposition_tone(&mut self.rendered, self.config.tone_style);
         }
 
-        if self.config.smart_english_restore
+        if self.config.spell_check
             && !self.restored
             && !is_valid_partial_syllable(&self.rendered)
         {
-            if self.has_vietnamese_transform() {
+            if self.config.smart_english_restore && self.has_vietnamese_transform() {
                 self.rendered = self.raw_keys.clone();
             }
             self.restored = true;
@@ -385,7 +384,9 @@ impl VietEngine {
             }
             if self.rendered.is_empty() {
                 self.clear_current_word();
-            } else if self.restored && is_valid_partial_syllable(&self.rendered) {
+            } else if self.restored
+                && (!self.config.spell_check || is_valid_partial_syllable(&self.rendered))
+            {
                 // Nếu người dùng xóa phần gõ lặp/sai (VD: "đuow" -> xóa "w" còn "đuo")
                 // về lại âm tiết hợp lệ thì mở khóa `restored` để gõ tiếp dấu bình thường ("đươ" -> "được").
                 self.restored = false;
@@ -468,6 +469,7 @@ impl VietEngine {
 
         // 2. Tự khôi phục từ tiếng Anh ở ranh giới từ
         if self.config.vietnamese_enabled
+            && self.config.spell_check
             && self.config.smart_english_restore
             && !self.restored
             && self.has_vietnamese_transform()

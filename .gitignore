@@ -4,4 +4,5 @@ dist/MKey/config.json
 *.pfx
 *.p12
 *.key
+*.cer
 *.log

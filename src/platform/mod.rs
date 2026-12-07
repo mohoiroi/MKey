@@ -135,36 +135,49 @@ pub fn get_foreground_exe_name() -> Option<String> {
     unsafe { get_exe_name_from_hwnd(GetForegroundWindow()) }
 }
 
-/// Tạo dãy mẫu PCM 16-bit **Stereo 44.1 kHz** (định dạng gốc Windows — tránh bộ resample & tránh hụt tiếng khi đánh thức loa):
-/// gồm 30ms đệm đầu chống cắt tiếng, 150ms âm giọt nước tròn ấm, và 70ms đệm cuối xả hết buffer phần cứng.
-pub fn build_chime_pcm_stereo(freq_a: f32, freq_b: f32) -> Vec<i16> {
+/// Tạo âm thanh gõ công tắc cơ tinh tế (tactile wood/keycap *tíc / tốc*, 44.1 kHz Stereo 16-bit PCM):
+/// - `25ms` đệm đầu giúp loa/tai nghe không cắt mất âm khởi đầu.
+/// - `58ms` xung gõ cộng hưởng tự nhiên (pitch drop nhanh như phím cơ/gỗ êm, không chói gắt kiểu chuông thông báo).
+/// - `60ms` đệm cuối xả hết buffer phần cứng.
+pub fn build_chime_pcm_stereo(freq_start: f32, freq_end: f32) -> Vec<i16> {
     const SAMPLE_RATE: u32 = 44_100;
-    const LEAD_MS: u32 = 30;
-    const TONE_MS: u32 = 150;
-    const TAIL_MS: u32 = 70;
+    const LEAD_MS: u32 = 25;
+    const TAP_MS: u32 = 58;
+    const TAIL_MS: u32 = 60;
 
     let lead_frames = ((SAMPLE_RATE * LEAD_MS) / 1000) as usize;
-    let tone_frames = ((SAMPLE_RATE * TONE_MS) / 1000) as usize;
+    let tap_frames = ((SAMPLE_RATE * TAP_MS) / 1000) as usize;
     let tail_frames = ((SAMPLE_RATE * TAIL_MS) / 1000) as usize;
-    let total_frames = lead_frames + tone_frames + tail_frames;
+    let total_frames = lead_frames + tap_frames + tail_frames;
 
     let mut pcm = vec![0i16; total_frames * 2];
     let mut phase = 0.0_f32;
+    let mut overtone_phase = 0.0_f32;
     let inv_sr = 1.0_f32 / (SAMPLE_RATE as f32);
 
-    for i in 0..tone_frames {
-        let t = (i as f32) / ((tone_frames.saturating_sub(1).max(1)) as f32);
-        let glide = t * t * (3.0 - 2.0 * t);
-        let freq = freq_a + (freq_b - freq_a) * glide;
-        // Vào mượt 12% đầu, giữ thân âm êm rõ rồi tan dịu ở cuối
-        let env = if t < 0.12 {
-            0.5 - 0.5 * (std::f32::consts::PI * (t / 0.12)).cos()
+    for i in 0..tap_frames {
+        let t = (i as f32) / ((tap_frames.saturating_sub(1).max(1)) as f32);
+        // Pitch tụt nhanh trong 35% đầu tạo cảm giác gõ nút bấm xúc giác (tactile pop)
+        let pitch_env = (-t * 7.5).exp();
+        let freq = freq_end + (freq_start - freq_end) * pitch_env;
+
+        // Xung khởi đầu cực nhanh (2.5ms) + tắt êm bằng hàm mũ tự nhiên (gỗ / phím cơ)
+        let attack = if t < 0.045 {
+            0.5 - 0.5 * (std::f32::consts::PI * (t / 0.045)).cos()
         } else {
-            let tail = (t - 0.12) / 0.88;
-            (0.5 + 0.5 * (std::f32::consts::PI * tail).cos()).powf(0.85)
+            1.0
         };
+        let decay = (-t * 6.2).exp() * (1.0 - t * t);
+        let env = attack * decay;
+
+        // Nhấn nhẹ 1 lớp gỗ/bấm cơ siêu ngắn ở 15% đầu để có độ sắc nét tactile
+        let click_env = attack * (-t * 22.0).exp();
+
         phase += std::f32::consts::TAU * freq * inv_sr;
-        let sample = (phase.sin() * 0.92 + (phase * 2.0).sin() * 0.08) * env * 0.28;
+        overtone_phase += std::f32::consts::TAU * (freq * 2.42) * inv_sr;
+
+        let body = phase.sin() * 0.86 + overtone_phase.sin() * 0.14 * click_env;
+        let sample = body * env * 0.34;
         let s16 = (sample * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
         let frame = lead_frames + i;
         pcm[frame * 2] = s16;
@@ -222,8 +235,8 @@ pub fn play_switch_sound(vietnamese: bool) {
         let _ = std::thread::Builder::new()
             .name("mkey-audio".into())
             .spawn(move || unsafe {
-                let pcm_viet = build_chime_pcm_stereo(523.25, 659.25);
-                let pcm_eng = build_chime_pcm_stereo(587.33, 440.0);
+                let pcm_viet = build_chime_pcm_stereo(960.0, 720.0);
+                let pcm_eng = build_chime_pcm_stereo(560.0, 410.0);
 
                 let fmt = WAVEFORMATEX {
                     wFormatTag: WAVE_FORMAT_PCM as u16,

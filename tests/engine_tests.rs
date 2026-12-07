@@ -597,3 +597,22 @@ fn portable_config_export_import_roundtrip() {
     assert_eq!(loaded.hotkey, cfg.hotkey);
     assert!(loaded.switch_sound);
 }
+
+#[test]
+fn spell_check_toggle_controls_non_standard_diacritics() {
+    // Khi tắt Kiểm tra chính tả: cho phép gõ tự do từ viết tắt / tiếng lóng có dấu (vd: "kô", "zì", "fải")
+    let mut free_cfg = AppConfig::default();
+    free_cfg.spell_check = false;
+    free_cfg.smart_english_restore = true;
+    let mut free_engine = VietEngine::new(free_cfg);
+    assert_eq!(simulate_typing(&mut free_engine, "koo "), "kô ");
+    assert_eq!(simulate_typing(&mut free_engine, "zif "), "zì ");
+
+    // Khi bật Kiểm tra chính tả: chặn bỏ dấu ở phụ âm đầu sai chính tả tiếng Việt
+    let mut strict_cfg = AppConfig::default();
+    strict_cfg.spell_check = true;
+    strict_cfg.smart_english_restore = true;
+    let mut strict_engine = VietEngine::new(strict_cfg);
+    assert_eq!(simulate_typing(&mut strict_engine, "koo "), "koo ");
+    assert_eq!(simulate_typing(&mut strict_engine, "zif "), "zif ");
+}

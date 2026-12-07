@@ -54,7 +54,7 @@ const TIMER_LANG_ANIM: usize = 1;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const LOGICAL_WIDTH: i32 = 532;
-const LOGICAL_HEIGHT: i32 = 568;
+const LOGICAL_HEIGHT: i32 = 598;
 
 const ID_EDIT_SHORTCUT: isize = 201;
 const ID_EDIT_REPLACEMENT: isize = 202;
@@ -103,6 +103,7 @@ enum UiAction {
     StartRecordCustomKey(CustomKeySlot),
     ToggleFreeTone,
     ToggleQuickTelex,
+    ToggleSpellCheck,
     ToggleSmartRestore,
     ToggleAutoCapSentence,
     ToggleSmartSwitch,
@@ -429,7 +430,7 @@ impl WindowData {
     fn macro_input_layout(&self) -> MacroInputLayout {
         let pad = self.s(18);
         let cw = self.s(LOGICAL_WIDTH) - pad * 2;
-        let y = self.s(164);
+        let y = self.s(170);
         let h = self.s(22);
         let w1 = self.s(106);
         let w2 = cw - w1 - self.s(144);
@@ -1386,6 +1387,7 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
                     UiAction::SetToneStyle(s) => cfg.tone_style = s,
                     UiAction::ToggleFreeTone => cfg.free_tone_placement = !cfg.free_tone_placement,
                     UiAction::ToggleQuickTelex => cfg.quick_telex = !cfg.quick_telex,
+                    UiAction::ToggleSpellCheck => cfg.spell_check = !cfg.spell_check,
                     UiAction::ToggleSmartRestore => {
                         cfg.smart_english_restore = !cfg.smart_english_restore
                     }
@@ -1393,12 +1395,7 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
                         cfg.auto_capitalize_sentence = !cfg.auto_capitalize_sentence
                     }
                     UiAction::ToggleSmartSwitch => cfg.smart_switch_key = !cfg.smart_switch_key,
-                    UiAction::ToggleSwitchSound => {
-                        cfg.switch_sound = !cfg.switch_sound;
-                        if cfg.switch_sound {
-                            crate::platform::play_switch_sound(cfg.vietnamese_enabled);
-                        }
-                    }
+                    UiAction::ToggleSwitchSound => cfg.switch_sound = !cfg.switch_sound,
                     UiAction::ToggleFixBrowser => {
                         cfg.fix_recommend_browser = !cfg.fix_recommend_browser
                     }
@@ -1547,8 +1544,8 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
 
     fill_rect(mem_dc, RECT { left: 0, top: 0, right: w, bottom: h }, pal.canvas_bg);
 
-    // 1. Header gọn (56px) + Thanh Tab gạch chân (36px)
-    let header_h = data.s(56);
+    // 1. Header hiện đại (62px): chấm trạng thái 4x4 AA + tiêu đề chế độ + 2 thẻ chip kiểu gõ/phím tắt
+    let header_h = data.s(62);
     let tab_h = data.s(36);
     fill_rect(
         mem_dc,
@@ -1558,20 +1555,28 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
     draw_divider(mem_dc, 0, header_h + tab_h - 1, w, pal.surface_border);
 
     let hook_ok = data.state.hook_active.load(Ordering::SeqCst);
-    let header_status = if !hook_ok {
-        "Bộ gõ đang tạm dừng"
+    let (header_status, dot_color) = if !hook_ok {
+        ("Bộ gõ tạm dừng", pal.danger_fg)
     } else if cfg.vietnamese_enabled {
-        "Đang gõ Tiếng Việt"
+        ("Chế độ Tiếng Việt", pal.success_green)
     } else {
-        "Đang gõ Tiếng Anh"
+        ("Chế độ Tiếng Anh", pal.text_muted)
     };
+    draw_aa_circle(
+        mem_dc,
+        pad + data.s(5),
+        data.s(21),
+        data.s(4) as f32,
+        dot_color,
+        pal.header_bg,
+    );
     draw_text(
         mem_dc,
         header_status,
         RECT {
-            left: pad,
-            top: data.s(10),
-            right: w - data.s(176),
+            left: pad + data.s(17),
+            top: data.s(9),
+            right: w - data.s(172),
             bottom: data.s(32),
         },
         data.fonts.title,
@@ -1579,19 +1584,43 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
-    let sub = format!("{}  ·  {}", cfg.input_method.label(), cfg.hotkey.label());
+    // 2 thẻ chip thông số nhỏ gọn bên dưới trạng thái (Kiểu gõ · Phím chuyển)
+    let chip_y = data.s(36);
+    let chip_h = data.s(19);
+    let m_label = cfg.input_method.label();
+    let m_w = data.s((m_label.chars().count() as i32 * 6 + 18).max(46));
+    let m_rc = RECT {
+        left: pad + data.s(17),
+        top: chip_y,
+        right: (pad + data.s(17) + m_w).min(w - data.s(250)),
+        bottom: chip_y + chip_h,
+    };
+    draw_rounded_card(mem_dc, m_rc, data.s(5), pal.surface_bg, pal.surface_border);
     draw_text(
         mem_dc,
-        &sub,
-        RECT {
-            left: pad,
-            top: data.s(33),
-            right: w - data.s(184),
-            bottom: data.s(49),
-        },
+        m_label,
+        m_rc,
         data.fonts.caption,
         pal.text_secondary,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
+
+    let hk_label = cfg.hotkey.label();
+    let hk_w = data.s((hk_label.chars().count() as i32 * 6 + 18).max(48));
+    let hk_rc = RECT {
+        left: m_rc.right + data.s(6),
+        top: chip_y,
+        right: (m_rc.right + data.s(6) + hk_w).min(w - data.s(172)),
+        bottom: chip_y + chip_h,
+    };
+    draw_rounded_card(mem_dc, hk_rc, data.s(5), pal.surface_bg, pal.surface_border);
+    draw_text(
+        mem_dc,
+        &hk_label,
+        hk_rc,
+        data.fonts.caption,
+        pal.text_secondary,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
     draw_header_language_switcher(
@@ -1600,9 +1629,9 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
         &pal,
         RECT {
             left: w - pad - data.s(144),
-            top: data.s(12),
+            top: data.s(15),
             right: w - pad,
-            bottom: data.s(44),
+            bottom: data.s(47),
         },
         cfg.vietnamese_enabled,
     );
@@ -1978,13 +2007,13 @@ unsafe fn draw_input_tab(
         cw - pad_x * 2,
     );
 
-    // Nhóm 2: Tùy chọn gõ
-    let s2_y = g1.bottom + data.s(16);
+    // Nhóm 2: Tùy chọn gõ (4 tùy chọn rõ ràng: Bỏ dấu tự do, Quick Telex, Kiểm tra chính tả, Khôi phục tiếng Anh)
+    let s2_y = g1.bottom + data.s(14);
     draw_section_label(hdc, data, pal, x, s2_y, cw, "Tùy chọn gõ");
 
-    let g2_top = s2_y + data.s(20);
-    let row_h = if show_custom { data.s(40) } else { data.s(50) };
-    let g2_h = row_h * 3 + data.s(10);
+    let g2_top = s2_y + data.s(18);
+    let row_h = if show_custom { data.s(38) } else { data.s(46) };
+    let g2_h = row_h * 4 + data.s(10);
     let g2 = RECT {
         left: x,
         top: g2_top,
@@ -2015,13 +2044,25 @@ unsafe fn draw_input_tab(
         cfg.quick_telex,
         UiAction::ToggleQuickTelex,
     );
-    draw_divider(hdc, g2.left + pad_x, g2.top + data.s(7) + row_h * 2, cw - pad_x * 2, pal.surface_border);
+    draw_divider(hdc, g2.left + pad_x, g2.top + data.s(6) + row_h * 2, cw - pad_x * 2, pal.surface_border);
 
     draw_clickable_toggle_row(
         hdc,
         data,
         pal,
-        RECT { left: g2.left + data.s(6), top: g2.top + data.s(8) + row_h * 2, right: g2.right - data.s(6), bottom: g2.bottom - data.s(4) },
+        RECT { left: g2.left + data.s(6), top: g2.top + data.s(7) + row_h * 2, right: g2.right - data.s(6), bottom: g2.top + data.s(7) + row_h * 3 },
+        "Kiểm tra chính tả",
+        "Chỉ bỏ dấu khi âm tiết tiếng Việt hợp lệ",
+        cfg.spell_check,
+        UiAction::ToggleSpellCheck,
+    );
+    draw_divider(hdc, g2.left + pad_x, g2.top + data.s(7) + row_h * 3, cw - pad_x * 2, pal.surface_border);
+
+    draw_clickable_toggle_row(
+        hdc,
+        data,
+        pal,
+        RECT { left: g2.left + data.s(6), top: g2.top + data.s(8) + row_h * 3, right: g2.right - data.s(6), bottom: g2.bottom - data.s(4) },
         "Tự khôi phục từ tiếng Anh",
         "Tự trả nguyên gốc khi gõ từ tiếng Anh",
         cfg.smart_english_restore,
@@ -2412,7 +2453,7 @@ unsafe fn draw_utilities_tab(
         pal,
         RECT { left: g1.left + data.s(6), top: g1.top + data.s(6) + row_h, right: g1.right - data.s(6), bottom: g1.top + data.s(6) + row_h * 2 },
         "Âm thanh chuyển ngôn ngữ",
-        "Phát âm báo nhẹ khi đổi Việt / Anh",
+        "Phát âm bấm nhẹ khi đổi bằng phím tắt",
         cfg.switch_sound,
         UiAction::ToggleSwitchSound,
     );
@@ -2556,14 +2597,14 @@ unsafe fn draw_utilities_tab(
     let exp_rc = RECT {
         left: g3.left + pad_x,
         top: btn_y,
-        right: g3.left + pad_x + data.s(108),
+        right: g3.left + pad_x + data.s(76),
         bottom: btn_y + btn_h,
     };
     draw_button(
         hdc,
         data,
         exp_rc,
-        "Xuất cài đặt",
+        "Xuất",
         pal.track_bg,
         pal.row_hover,
         pal.surface_border,
@@ -2574,14 +2615,14 @@ unsafe fn draw_utilities_tab(
     let imp_rc = RECT {
         left: exp_rc.right + data.s(8),
         top: btn_y,
-        right: exp_rc.right + data.s(8) + data.s(108),
+        right: exp_rc.right + data.s(8) + data.s(76),
         bottom: btn_y + btn_h,
     };
     draw_button(
         hdc,
         data,
         imp_rc,
-        "Nhập cài đặt",
+        "Nhập",
         pal.track_bg,
         pal.row_hover,
         pal.surface_border,
@@ -2879,7 +2920,7 @@ unsafe fn draw_macros_tab(
         left: x,
         top: c2_top,
         right: x + cw,
-        bottom: c2_top + data.s(284),
+        bottom: c2_top + data.s(308),
     };
     draw_rounded_card(hdc, c2, data.s(10), pal.surface_bg, pal.surface_border);
 
@@ -3339,6 +3380,43 @@ unsafe fn blit_bgra32(hdc: HDC, x: i32, y: i32, w: i32, h: i32, pixels: &[u8]) {
         &bmi,
         DIB_RGB_COLORS,
     );
+}
+
+/// Vẽ chấm tròn nhỏ khử răng cưa 4x4 SSAA sắc nét trên nền `under_bg`.
+unsafe fn draw_aa_circle(hdc: HDC, cx: i32, cy: i32, r: f32, fill: COLORREF, under_bg: COLORREF) {
+    let half = r.ceil() as i32 + 1;
+    let sz = (half * 2 + 1) as usize;
+    let mut pixels = vec![0u8; sz * sz * 4];
+    let center = half as f32 + 0.5;
+    let (fb, fg, fr) = colorref_bgr_f32(fill);
+    let (ub, ug, ur) = colorref_bgr_f32(under_bg);
+
+    const SUB: usize = 4;
+    const INV_SUB2: f32 = 1.0 / ((SUB * SUB) as f32);
+
+    for py in 0..sz {
+        for px in 0..sz {
+            let mut cov = 0.0_f32;
+            for sy in 0..SUB {
+                let fy = py as f32 + (sy as f32 + 0.5) / SUB as f32;
+                for sx in 0..SUB {
+                    let fx = px as f32 + (sx as f32 + 0.5) / SUB as f32;
+                    if (fx - center).hypot(fy - center) <= r {
+                        cov += 1.0;
+                    }
+                }
+            }
+            let a = cov * INV_SUB2;
+            let inv = 1.0 - a;
+            let idx = (py * sz + px) * 4;
+            pixels[idx] = (fb * a + ub * inv).round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 1] = (fg * a + ug * inv).round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 2] = (fr * a + ur * inv).round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 3] = 255;
+        }
+    }
+
+    blit_bgra32(hdc, cx - half, cy - half, sz as i32, sz as i32, &pixels);
 }
 
 /// Vẽ chấm chọn màu khay hệ thống siêu sắc nét (4x4 SSAA SDF) có vòng chọn sắc cạnh & viền tương phản.

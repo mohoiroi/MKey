@@ -351,7 +351,10 @@ pub struct AppConfig {
     /// Tự viết hoa chữ cái đầu câu (sau dấu chấm + Space hoặc Enter, kiểu EVKey/OpenKey).
     #[serde(default)]
     pub auto_capitalize_sentence: bool,
-    /// Tự động kiểm tra chính tả & khôi phục phím sai chính tả / từ tiếng Anh.
+    /// Kiểm tra chính tả âm tiết tiếng Việt trước khi bỏ dấu (tắt để gõ tự do từ viết tắt/từ ngoại).
+    #[serde(default = "default_true")]
+    pub spell_check: bool,
+    /// Tự động khôi phục phím sai chính tả / từ tiếng Anh về nguyên gốc.
     #[serde(default = "default_true")]
     pub smart_english_restore: bool,
     /// Tự nhớ chế độ Việt/Anh riêng cho từng ứng dụng (Smart Switch Key).
@@ -404,6 +407,7 @@ impl Default for AppConfig {
             free_tone_placement: true,
             quick_telex: false,
             auto_capitalize_sentence: false,
+            spell_check: true,
             smart_english_restore: true,
             smart_switch_key: true,
             switch_sound: true,
