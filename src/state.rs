@@ -1,0 +1,276 @@
+use crate::config::{AppConfig, InputMethod};
+use crate::engine::smart_switch::SmartSwitchManager;
+use crate::engine::VietEngine;
+use parking_lot::{Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::Arc;
+
+/// Thông điệp Win32 nội bộ gửi tới cửa sổ Tray / UI trên luồng chính.
+pub const WM_APP_TRAY_UPDATE: u32 = 0x8000 + 101;
+pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 102;
+pub const WM_APP_UI_REFRESH: u32 = 0x8000 + 103;
+pub const WM_APP_QUIT: u32 = 0x8000 + 104;
+pub const WM_APP_HOTKEY_REC_KEY: u32 = 0x8000 + 105;
+
+/// Trạng thái dùng chung tối giản giữa 2 luồng: Keyboard/WinEvent Hook và luồng chính (Tray + Settings UI).
+pub struct SharedState {
+    pub config: RwLock<AppConfig>,
+    pub engine: Mutex<VietEngine>,
+    pub smart_switch: Mutex<SmartSwitchManager>,
+    pub tray_hwnd: AtomicIsize,
+    pub settings_hwnd: AtomicIsize,
+    pub hook_thread_id: AtomicIsize,
+    pub hook_active: AtomicBool,
+    pub recording_hotkey: AtomicBool,
+    pub recording_hotkey_combo: AtomicBool,
+    pub quit_requested: AtomicBool,
+}
+
+impl SharedState {
+    pub fn new(config: AppConfig) -> Arc<Self> {
+        let smart_switch = SmartSwitchManager::new(config.app_language_map.clone());
+        let engine = VietEngine::new(config.clone());
+        Arc::new(Self {
+            config: RwLock::new(config),
+            engine: Mutex::new(engine),
+            smart_switch: Mutex::new(smart_switch),
+            tray_hwnd: AtomicIsize::new(0),
+            settings_hwnd: AtomicIsize::new(0),
+            hook_thread_id: AtomicIsize::new(0),
+            hook_active: AtomicBool::new(false),
+            recording_hotkey: AtomicBool::new(false),
+            recording_hotkey_combo: AtomicBool::new(false),
+            quit_requested: AtomicBool::new(false),
+        })
+    }
+
+    pub fn config_snapshot(&self) -> AppConfig {
+        self.config.read().clone()
+    }
+
+    pub fn is_vietnamese(&self) -> bool {
+        self.config.read().vietnamese_enabled
+    }
+
+    /// Cập nhật toàn bộ cấu hình, đồng bộ engine, registry startup (nếu đổi), lưu đĩa & làm mới Tray/UI.
+    pub fn apply_config(&self, mut new_cfg: AppConfig) {
+        let prev_startup = self.config.read().run_with_windows;
+        new_cfg.app_language_map = self.smart_switch.lock().snapshot();
+
+        #[cfg(windows)]
+        if new_cfg.run_with_windows != prev_startup {
+            let _ = crate::platform::set_run_on_startup(new_cfg.run_with_windows);
+        }
+        #[cfg(not(windows))]
+        let _ = prev_startup;
+
+        *self.config.write() = new_cfg.clone();
+        self.engine.lock().update_config(new_cfg.clone());
+        let _ = new_cfg.save();
+        self.notify_tray_update();
+        self.notify_ui_refresh();
+    }
+
+    /// Nhập toàn bộ cấu hình từ tệp sao lưu `.json`, đồng bộ lại cả bản đồ Smart Switch & lưu `config.json`.
+    pub fn import_config(&self, new_cfg: AppConfig) {
+        let prev_startup = self.config.read().run_with_windows;
+        *self.smart_switch.lock() = SmartSwitchManager::new(new_cfg.app_language_map.clone());
+
+        #[cfg(windows)]
+        if new_cfg.run_with_windows != prev_startup {
+            let _ = crate::platform::set_run_on_startup(new_cfg.run_with_windows);
+        }
+        #[cfg(not(windows))]
+        let _ = prev_startup;
+
+        *self.config.write() = new_cfg.clone();
+        self.engine.lock().update_config(new_cfg.clone());
+        let _ = new_cfg.save();
+        self.notify_tray_update();
+        self.notify_ui_refresh();
+    }
+
+    /// Bật/tắt nhanh chế độ Tiếng Việt (từ phím tắt, Tray hoặc UI) và ghi nhớ theo app đang focus.
+    pub fn toggle_vietnamese(&self, active_exe: Option<&str>) -> bool {
+        let next = !self.config.read().vietnamese_enabled;
+        self.set_vietnamese(next, active_exe)
+    }
+
+    /// Đặt trực tiếp chế độ Tiếng Việt (`true`) hoặc Tiếng Anh (`false`).
+    pub fn set_vietnamese(&self, enabled: bool, active_exe: Option<&str>) -> bool {
+        let should_play_sound;
+        {
+            let mut cfg = self.config.write();
+            if cfg.vietnamese_enabled == enabled {
+                return enabled;
+            }
+            cfg.vietnamese_enabled = enabled;
+            should_play_sound = cfg.switch_sound;
+            if cfg.smart_switch_key {
+                let mut sm = self.smart_switch.lock();
+                let updated = match active_exe {
+                    Some(exe) if !SmartSwitchManager::is_ignored(exe) => {
+                        sm.record_app_language(exe, enabled)
+                    }
+                    _ => sm.record_for_last_app(enabled),
+                };
+                if updated {
+                    cfg.app_language_map = sm.snapshot();
+                }
+            }
+            let snapshot = cfg.clone();
+            self.engine.lock().update_config(snapshot.clone());
+            let _ = snapshot.save();
+        }
+        #[cfg(windows)]
+        if should_play_sound {
+            crate::platform::play_switch_sound(enabled);
+        }
+        #[cfg(not(windows))]
+        let _ = should_play_sound;
+
+        self.notify_tray_update();
+        self.notify_ui_refresh();
+        enabled
+    }
+
+    /// Áp dụng Smart Switch Key khi chuyển cửa sổ sang ứng dụng khác (port `OpenKey.cpp` `winEventProcCallback`).
+    pub fn handle_app_switch(&self, exe_name: &str) {
+        self.engine.lock().reset();
+        let enabled = self.config.read().smart_switch_key;
+        if !enabled {
+            return;
+        }
+        let current_viet = self.config.read().vietnamese_enabled;
+        let switch_target = self.smart_switch.lock().on_app_switch(exe_name, current_viet);
+
+        let mut changed_lang = false;
+        let mut need_save = false;
+
+        {
+            let mut cfg = self.config.write();
+            if let Some(saved_lang) = switch_target {
+                if cfg.vietnamese_enabled != saved_lang {
+                    cfg.vietnamese_enabled = saved_lang;
+                    self.engine.lock().update_config(cfg.clone());
+                    changed_lang = true;
+                }
+            } else {
+                // Ứng dụng mới vừa được ghi nhận vào bản đồ Smart Switch
+                cfg.app_language_map = self.smart_switch.lock().snapshot();
+                need_save = true;
+            }
+            if need_save {
+                let _ = cfg.save();
+            }
+        }
+
+        if changed_lang {
+            self.notify_tray_update();
+            self.notify_ui_refresh();
+        }
+    }
+
+    /// Xóa toàn bộ danh sách ngôn ngữ đã nhớ theo ứng dụng.
+    pub fn clear_smart_switch_history(&self) {
+        self.smart_switch.lock().clear();
+        let mut cfg = self.config.write();
+        cfg.app_language_map.clear();
+        let _ = cfg.save();
+        drop(cfg);
+        self.notify_ui_refresh();
+    }
+
+    pub fn set_input_method(&self, method: InputMethod) {
+        let mut cfg = self.config.write();
+        if cfg.input_method != method {
+            cfg.input_method = method;
+            let snapshot = cfg.clone();
+            self.engine.lock().update_config(snapshot.clone());
+            let _ = snapshot.save();
+            drop(cfg);
+            self.notify_tray_update();
+            self.notify_ui_refresh();
+        }
+    }
+
+    pub fn request_open_settings(&self) {
+        #[cfg(windows)]
+        {
+            let hwnd = self.tray_hwnd.load(Ordering::SeqCst);
+            if hwnd != 0 {
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        hwnd as windows_sys::Win32::Foundation::HWND,
+                        WM_APP_OPEN_SETTINGS,
+                        0,
+                        0,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn notify_tray_update(&self) {
+        #[cfg(windows)]
+        {
+            let hwnd = self.tray_hwnd.load(Ordering::SeqCst);
+            if hwnd != 0 {
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        hwnd as windows_sys::Win32::Foundation::HWND,
+                        WM_APP_TRAY_UPDATE,
+                        0,
+                        0,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn notify_ui_refresh(&self) {
+        #[cfg(windows)]
+        {
+            let hwnd = self.settings_hwnd.load(Ordering::SeqCst);
+            if hwnd != 0 {
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        hwnd as windows_sys::Win32::Foundation::HWND,
+                        WM_APP_UI_REFRESH,
+                        0,
+                        0,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn request_quit(&self) {
+        self.quit_requested.store(true, Ordering::SeqCst);
+        #[cfg(windows)]
+        {
+            let tid = self.hook_thread_id.load(Ordering::SeqCst) as u32;
+            if tid != 0 {
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                        tid,
+                        windows_sys::Win32::UI::WindowsAndMessaging::WM_QUIT,
+                        0,
+                        0,
+                    );
+                }
+            }
+            let hwnd = self.tray_hwnd.load(Ordering::SeqCst);
+            if hwnd != 0 {
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        hwnd as windows_sys::Win32::Foundation::HWND,
+                        WM_APP_QUIT,
+                        0,
+                        0,
+                    );
+                }
+            }
+        }
+    }
+}

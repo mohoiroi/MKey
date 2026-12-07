@@ -1,0 +1,7 @@
+/target/
+config.json
+dist/MKey/config.json
+*.pfx
+*.p12
+*.key
+*.log
