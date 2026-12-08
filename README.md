@@ -1,29 +1,53 @@
-# MKey v0.1.0
+# MKey
 
-Bộ gõ tiếng Việt tối giản, siêu nhẹ viết bằng **Rust thuần & Win32 API** dành cho Windows.  
-**Phát triển bởi Mohoiroi.**
+**Bộ gõ tiếng Việt tối giản, hiệu năng cao cho Windows** — viết 100% bằng **Rust thuần & Win32 API**, không phụ thuộc thư viện hay DLL ngoài.  
+Phát triển bởi **Mohoiroi**.
 
-## Điểm nổi bật
+![Version](https://img.shields.io/badge/version-v0.1.0-8E0000)
+![Platform](https://img.shields.io/badge/platform-Windows%20x64-18181B)
+![License](https://img.shields.io/badge/license-MIT-22C55E)
 
-- **Siêu nhẹ & đóng gói Portable**: Một tệp thực thi duy nhất `MKey.exe` (~570 KB), không phụ thuộc DLL ngoài, ~5 MB RAM nền, tự sinh và lưu `config.json` ngay bên cạnh tệp chạy.
-- **Đầy đủ 7 kiểu gõ tiếng Việt**: Telex, VNI, VIQR, Telex đơn giản, Telex đơn giản 2, Telex + VNI, và Tự định nghĩa từng phím dấu.
-- **Phím chuyển thông minh**: Hỗ trợ mọi phím và tổ hợp trừ `ESC` (kể cả `Win + Backspace`, `Win + Space`, `CapsLock`, `R-Ctrl`, `Ctrl + Shift`...), tự chặn mở Start Menu khi dùng phím `Win`.
-- **Tiện ích thông minh**:
-  - Tự nhớ chế độ Việt / Anh theo từng ứng dụng (hỗ trợ cả ứng dụng Win32 & UWP Windows 11).
-  - Bỏ dấu kiểu mới (`hoà, thuý`) / kiểu cũ (`hòa, thúy`), bỏ dấu tự do, Quick Telex, tự khôi phục từ tiếng Anh, khôi phục từ trước khi Backspace qua dấu cách.
-  - Sửa lỗi gợi ý thanh địa chỉ trình duyệt / Excel (`0x202F`) và chế độ Chromium (`Shift + Left`).
-  - Tự viết hoa chữ cái đầu câu, gõ tắt (Macro) phân biệt hoa/thường.
-  - Âm thanh thông báo chuyển ngôn ngữ êm dịu (WinMM 44.1 kHz Stereo độc lập với System Sounds).
-- **Giao diện Win32 GDI / DWM sắc nét**:
-  - Chủ đề **Hệ thống / Sáng / Tối**, khử răng cưa 4×4 cho nút gạt & bảng chọn 8 màu biểu tượng khay hệ thống.
-  - Bộ chuyển `[ Anh | Việt ]` trượt mượt theo thời gian thực.
-  - Xuất / Nhập cấu hình dạng `.json`.
+---
 
-## Sử dụng nhanh (Portable)
+## Tải về & Sử dụng nhanh (Portable)
 
-Tải [dist/MKey/MKey.exe](dist/MKey/MKey.exe) và chạy trực tiếp — tệp `config.json` sẽ tự động được tạo ngay bên cạnh.
+1. Tải bản mới nhất tại **[GitHub Releases](https://github.com/mohoiroi/MKey/releases/latest)** (`MKey-v0.1.0-win64-portable.zip`).
+2. Giải nén và chạy trực tiếp `MKey.exe` (không cần cài đặt).
+3. Tệp `config.json` sẽ tự động được tạo và lưu **ngay bên cạnh `MKey.exe`** — thuận tiện mang theo hoặc sao lưu toàn bộ cấu hình.
+
+---
+
+## Tính năng nổi bật
+
+### Bộ gõ tiếng Việt
+- **Đầy đủ 7 kiểu gõ**: Telex, VNI, VIQR, Telex đơn giản, Telex đơn giản 2, Telex + VNI và **Tự định nghĩa** từng phím dấu.
+- **Quy tắc bỏ dấu**: Hỗ trợ kiểu mới (`hoà, thuý`) và kiểu cũ (`hòa, thúy`).
+- **Tùy chọn gõ thông minh**:
+  - **Bỏ dấu tự do**: Đặt dấu ở bất kỳ vị trí nào trong từ.
+  - **Quick Telex**: Tự động ghép phụ âm kép (`cc→ch`, `gg→gi`, `kk→kh`, `nn→ng`, `pp→ph`, `qq→qu`, `tt→th`).
+  - **Kiểm tra chính tả**: Chỉ bỏ dấu khi âm tiết tiếng Việt hợp lệ (có thể tắt để gõ tự do từ viết tắt / tiếng lóng).
+  - **Khôi phục tiếng Anh**: Tự trả nguyên gốc khi gõ từ tiếng Anh (`word`, `class`, `server`, `meet`, `boxes`...).
+  - **Khôi phục từ trước**: Xóa ngược (`Backspace`) qua dấu cách sẽ nạp lại từ phía trước để sửa dấu trực tiếp.
+- **Phím chuyển ngôn ngữ tự do**: Gán được mọi phím và tổ hợp trừ `ESC` (bao gồm `Win + Backspace`, `Win + Space`, `CapsLock`, `R-Ctrl`, `Ctrl + Shift`...), tự chặn mở Start Menu khi dùng phím `Win`.
+
+### Tiện ích & Tương thích
+- **Tự nhớ Việt / Anh theo ứng dụng**: Lưu riêng chế độ gõ cho từng phần mềm (hỗ trợ cả ứng dụng Win32 lẫn ứng dụng UWP/WinUI trên Windows 11).
+- **Âm thanh chuyển ngôn ngữ**: Âm bấm phím xúc giác nhẹ (*tíc / tốc*, phát qua WinMM 44.1 kHz Stereo), **chỉ phát khi chuyển bằng phím tắt**.
+- **Tự viết hoa đầu câu**: Tự động viết hoa sau dấu kết câu và khi xuống dòng.
+- **Sửa lỗi gợi ý trình duyệt & Chromium**: Khắc phục lỗi tự điền trên thanh địa chỉ trình duyệt, Excel và các trình duyệt nhân Chromium (Chrome, Edge, Brave, Cốc Cốc).
+- **Gõ tắt (Macro)**: Tự động thay thế theo chữ hoa/thường (`dc→được`, `Dc→Được`, `DC→ĐƯỢC`), tùy chọn dùng cả khi gõ tiếng Anh.
+- **Xuất / Nhập cấu hình**: Sao lưu và khôi phục toàn bộ thiết lập qua tệp `.json`.
+
+### Giao diện & Tài nguyên
+- **Win32 GDI / DWM gốc**: Giao diện sạch gọn, hỗ trợ DPI cao (100%–200%), chủ đề **Hệ thống / Sáng / Tối**, bộ chuyển `[ Anh | Việt ]` trượt mượt theo thời gian thực.
+- **Biểu tượng khay hệ thống (`V` / `E`)**: Nền trong suốt 100%, tùy chỉnh riêng **Màu trong** và **Màu viền** với bảng 16.7 triệu màu RGB gốc của Windows kèm ô xem trước trực tiếp.
+- **Siêu nhẹ**: ~5 MB RAM khi mở cửa sổ (~2 MB khi ẩn xuống khay hệ thống), đóng gói thành 1 tệp thực thi duy nhất `MKey.exe` đã nhúng sẵn biểu tượng đa độ phân giải (16→256 px).
+
+---
 
 ## Tự biên dịch từ mã nguồn
+
+Yêu cầu: **Rust toolchain** cho Windows (`x86_64-pc-windows-gnu` kèm `windres`, hoặc `x86_64-pc-windows-msvc` kèm `rc.exe`).
 
 ```powershell
 cargo test
@@ -31,6 +55,25 @@ cargo build --release
 .\target\release\MKey.exe
 ```
 
+---
+
+## Cấu trúc dự án
+
+```text
+├── build.rs                # Sinh biểu tượng MKey.ico (16→256px) & thông tin PE
+├── src/
+│   ├── engine/             # Lõi xử lý dấu, kiểm tra chính tả, gõ tắt, Smart Switch
+│   ├── platform/           # Keyboard/Mouse/WinEvent Hook, SendInput, WinMM Audio, Dialogs
+│   ├── config.rs           # Cấu hình Portable (config.json cạnh MKey.exe)
+│   ├── icon.rs             # Render logo & Tray Icon (màu trong + màu viền)
+│   ├── state.rs            # Trạng thái dùng chung giữa Hook và UI
+│   ├── tray.rs             # Vòng lặp khay hệ thống Windows
+│   └── ui.rs               # Giao diện Win32 GDI/DWM
+└── tests/engine_tests.rs   # 19 bài kiểm thử tự động cho lõi bộ gõ & cấu hình
+```
+
+---
+
 ## Giấy phép
 
-Phát hành theo giấy phép **MIT License**.
+Phát hành theo giấy phép **[MIT License](LICENSE)** — © Mohoiroi.
