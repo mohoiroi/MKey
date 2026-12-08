@@ -2,12 +2,12 @@
 
 use crate::config::{
     rgb_to_colorref, AppConfig, CustomHotkey, InputMethod, MacroEntry, ThemeMode, ToneStyle,
+    TRAY_COLOR_PRESETS,
 };
 use crate::icon::{create_brand_icon, render_brand_logo_bgra, render_tray_icon_bgra};
 use crate::platform::updater::{spawn_check_update, spawn_install_update, UpdateStatus};
 use crate::platform::{
-    is_windows_dark_mode, pick_custom_color, pick_export_config_path, pick_import_config_path,
-    to_wide,
+    is_windows_dark_mode, pick_export_config_path, pick_import_config_path, to_wide,
 };
 use crate::state::{SharedState, WM_APP_HOTKEY_REC_KEY, WM_APP_UI_REFRESH};
 use std::cell::RefCell;
@@ -34,8 +34,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
-    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
+    VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetSystemMetrics,
@@ -44,9 +45,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_LEFT, HICON, IDC_ARROW, IDC_HAND, ICON_BIG,
     ICON_SMALL, SM_CXSCREEN, SM_CYSCREEN, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW, WM_ACTIVATE,
     WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SETFONT,
-    WM_SETICON, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR,
+    WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_CAPTION,
+    WS_CHILD, WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -93,6 +94,25 @@ enum RecordingMode {
     CustomKey(CustomKeySlot),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColorTarget {
+    TrayFill,
+    TrayBorder,
+}
+
+#[derive(Clone, Copy)]
+struct ColorPickerState {
+    target: ColorTarget,
+    hue: f32,
+    sat: f32,
+    val: f32,
+    dragging_sv: bool,
+    dragging_hue: bool,
+    panel_rect: RECT,
+    sv_rect: RECT,
+    hue_rect: RECT,
+}
+
 #[derive(Clone)]
 enum UiAction {
     SelectTab(Tab),
@@ -114,9 +134,11 @@ enum UiAction {
     ToggleFixBrowser,
     ToggleFixChromium,
     SetThemeMode(ThemeMode),
-    PickCustomTrayFill,
+    OpenColorPicker(ColorTarget),
+    CloseColorPicker,
+    PickColorPreset([u8; 3]),
+    ResetPickerColor,
     ClearTrayBorder,
-    PickCustomTrayBorder,
     ToggleRunWithWindows,
     ToggleStartMinimized,
     ToggleAutoUpdate,
@@ -141,8 +163,6 @@ struct UiEffect {
     focus_main_window: bool,
     export_config: bool,
     import_config: bool,
-    pick_tray_fill: bool,
-    pick_tray_border: bool,
     close_window: bool,
     quit_state: Option<Arc<SharedState>>,
 }
@@ -158,8 +178,6 @@ impl UiEffect {
             focus_main_window: false,
             export_config: false,
             import_config: false,
-            pick_tray_fill: false,
-            pick_tray_border: false,
             close_window: false,
             quit_state: None,
         }
@@ -368,6 +386,7 @@ struct WindowData {
     tab: Tab,
     method_dropdown_open: bool,
     dropdown_anchor: RECT,
+    color_picker: Option<ColorPickerState>,
     recording: RecordingMode,
     /// Lưu tổ hợp/phím bổ trợ đang giữ khi ghi phím để hiển thị trực tiếp và chốt khi thả tay.
     rec_peak_hotkey: Option<CustomHotkey>,
@@ -718,6 +737,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 tab: Tab::Input,
                 method_dropdown_open: false,
                 dropdown_anchor: zeroed(),
+                color_picker: None,
                 recording: RecordingMode::None,
                 rec_peak_hotkey: None,
                 rec_ctrl: false,
@@ -973,6 +993,9 @@ unsafe extern "system" fn settings_wnd_proc(
                 };
                 if vk == VK_ESCAPE {
                     let mut did = false;
+                    if data.color_picker.take().is_some() {
+                        did = true;
+                    }
                     if data.method_dropdown_open {
                         data.method_dropdown_open = false;
                         did = true;
@@ -1056,6 +1079,23 @@ unsafe extern "system" fn settings_wnd_proc(
                 if let Some(ref mut data) = *cell.borrow_mut() {
                     let track = !data.tracking_mouse;
                     data.tracking_mouse = true;
+                    if let Some(mut cp) = data.color_picker {
+                        if cp.dragging_sv || cp.dragging_hue {
+                            if cp.dragging_sv {
+                                let w = (cp.sv_rect.right - cp.sv_rect.left).max(1) as f32;
+                                let h = (cp.sv_rect.bottom - cp.sv_rect.top).max(1) as f32;
+                                cp.sat = ((x - cp.sv_rect.left) as f32 / w).clamp(0.0, 1.0);
+                                cp.val = (1.0 - (y - cp.sv_rect.top) as f32 / h).clamp(0.0, 1.0);
+                            } else if cp.dragging_hue {
+                                let h = (cp.hue_rect.bottom - cp.hue_rect.top).max(1) as f32;
+                                cp.hue = (((y - cp.hue_rect.top) as f32 / h).clamp(0.0, 1.0)) * 359.9;
+                            }
+                            let rgb = hsv_to_rgb(cp.hue, cp.sat, cp.val);
+                            data.color_picker = Some(cp);
+                            apply_picker_rgb_live(&data.state, cp.target, rgb, false);
+                            return (track, true);
+                        }
+                    }
                     let new_hover = find_hit(&data.hits, x, y);
                     let changed = new_hover != data.hovered_idx;
                     data.hovered_idx = new_hover;
@@ -1073,6 +1113,28 @@ unsafe extern "system" fn settings_wnd_proc(
                 TrackMouseEvent(&mut tme);
             }
             if need_repaint {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let released = ACTIVE_UI.with(|cell| {
+                if let Some(ref mut data) = *cell.borrow_mut() {
+                    if let Some(ref mut cp) = data.color_picker {
+                        if cp.dragging_sv || cp.dragging_hue {
+                            cp.dragging_sv = false;
+                            cp.dragging_hue = false;
+                            let rgb = hsv_to_rgb(cp.hue, cp.sat, cp.val);
+                            let target = cp.target;
+                            apply_picker_rgb_live(&data.state, target, rgb, true);
+                            return true;
+                        }
+                    }
+                }
+                false
+            });
+            if released {
+                ReleaseCapture();
                 InvalidateRect(hwnd, null(), 0);
             }
             0
@@ -1142,6 +1204,48 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+
+            // Xử lý kéo chọn trực tiếp trên vùng phổ màu (SV) hoặc thanh Hue của bảng màu nội bộ
+            let picker_drag = ACTIVE_UI.with(|cell| {
+                if let Some(ref mut data) = *cell.borrow_mut() {
+                    if let Some(mut cp) = data.color_picker {
+                        if pt_in_rect(cp.sv_rect, x, y) {
+                            let w = (cp.sv_rect.right - cp.sv_rect.left).max(1) as f32;
+                            let h = (cp.sv_rect.bottom - cp.sv_rect.top).max(1) as f32;
+                            cp.sat = ((x - cp.sv_rect.left) as f32 / w).clamp(0.0, 1.0);
+                            cp.val = (1.0 - (y - cp.sv_rect.top) as f32 / h).clamp(0.0, 1.0);
+                            cp.dragging_sv = true;
+                            let rgb = hsv_to_rgb(cp.hue, cp.sat, cp.val);
+                            data.color_picker = Some(cp);
+                            apply_picker_rgb_live(&data.state, cp.target, rgb, false);
+                            return Some(true);
+                        }
+                        if pt_in_rect(cp.hue_rect, x, y) {
+                            let h = (cp.hue_rect.bottom - cp.hue_rect.top).max(1) as f32;
+                            cp.hue = (((y - cp.hue_rect.top) as f32 / h).clamp(0.0, 1.0)) * 359.9;
+                            cp.dragging_hue = true;
+                            let rgb = hsv_to_rgb(cp.hue, cp.sat, cp.val);
+                            data.color_picker = Some(cp);
+                            apply_picker_rgb_live(&data.state, cp.target, rgb, false);
+                            return Some(true);
+                        }
+                        if !pt_in_rect(cp.panel_rect, x, y) {
+                            data.color_picker = None;
+                            data.hovered_idx = None;
+                            return Some(false);
+                        }
+                    }
+                }
+                None
+            });
+            if let Some(capture) = picker_drag {
+                if capture {
+                    SetCapture(hwnd);
+                }
+                InvalidateRect(hwnd, null(), 0);
+                return 0;
+            }
+
             let action = ACTIVE_UI.with(|cell| {
                 let borrow = cell.borrow();
                 let data = borrow.as_ref()?;
@@ -1351,20 +1455,71 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
                     ..UiEffect::none()
                 }
             }
-            UiAction::PickCustomTrayFill => UiEffect {
-                pick_tray_fill: true,
-                ..UiEffect::none()
-            },
+            UiAction::OpenColorPicker(target) => {
+                let cfg = data.state.config_snapshot();
+                let init_rgb = match target {
+                    ColorTarget::TrayFill => cfg.effective_tray_fill(),
+                    ColorTarget::TrayBorder => cfg.effective_tray_border().unwrap_or([24, 24, 28]),
+                };
+                let (h, s, v) = rgb_to_hsv(init_rgb);
+                data.color_picker = Some(ColorPickerState {
+                    target,
+                    hue: h,
+                    sat: s,
+                    val: v,
+                    dragging_sv: false,
+                    dragging_hue: false,
+                    panel_rect: zeroed(),
+                    sv_rect: zeroed(),
+                    hue_rect: zeroed(),
+                });
+                data.hovered_idx = None;
+                UiEffect {
+                    repaint: true,
+                    focus_main_window: true,
+                    ..UiEffect::none()
+                }
+            }
+            UiAction::CloseColorPicker => {
+                data.color_picker = None;
+                data.hovered_idx = None;
+                UiEffect::repaint_only()
+            }
+            UiAction::PickColorPreset(rgb) => {
+                if let Some(ref mut cp) = data.color_picker {
+                    let (h, s, v) = rgb_to_hsv(rgb);
+                    cp.hue = h;
+                    cp.sat = s;
+                    cp.val = v;
+                    let target = cp.target;
+                    apply_picker_rgb_live(&data.state, target, rgb, true);
+                }
+                UiEffect::repaint_only()
+            }
+            UiAction::ResetPickerColor => {
+                if let Some(ref mut cp) = data.color_picker {
+                    let mut cfg = data.state.config_snapshot();
+                    match cp.target {
+                        ColorTarget::TrayFill => {
+                            cfg.tray_fill_rgb = Some([255, 255, 255]);
+                            cp.hue = 0.0;
+                            cp.sat = 0.0;
+                            cp.val = 1.0;
+                        }
+                        ColorTarget::TrayBorder => {
+                            cfg.tray_border_rgb = None;
+                        }
+                    }
+                    data.state.apply_config(cfg);
+                }
+                UiEffect::repaint_only()
+            }
             UiAction::ClearTrayBorder => {
                 let mut cfg = data.state.config_snapshot();
                 cfg.tray_border_rgb = None;
                 data.state.apply_config(cfg);
                 UiEffect::repaint_only()
             }
-            UiAction::PickCustomTrayBorder => UiEffect {
-                pick_tray_border: true,
-                ..UiEffect::none()
-            },
             UiAction::ClearSmartSwitch => {
                 data.state.clear_smart_switch_history();
                 UiEffect::repaint_only()
@@ -1543,48 +1698,6 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
                 }
             }
             InvalidateRect(hwnd, null(), 0);
-        }
-        return;
-    }
-    if effect.pick_tray_fill {
-        let cur = ACTIVE_UI.with(|cell| {
-            cell.borrow()
-                .as_ref()
-                .map(|d| d.state.config.read().effective_tray_fill())
-        });
-        if let Some(init_rgb) = cur {
-            if let Some(chosen) = pick_custom_color(hwnd, init_rgb) {
-                let state_opt = ACTIVE_UI.with(|cell| cell.borrow().as_ref().map(|d| d.state.clone()));
-                if let Some(state) = state_opt {
-                    let mut cfg = state.config_snapshot();
-                    cfg.tray_fill_rgb = Some(chosen);
-                    state.apply_config(cfg);
-                }
-                InvalidateRect(hwnd, null(), 0);
-            }
-        }
-        return;
-    }
-    if effect.pick_tray_border {
-        let cur = ACTIVE_UI.with(|cell| {
-            cell.borrow().as_ref().map(|d| {
-                d.state
-                    .config
-                    .read()
-                    .effective_tray_border()
-                    .unwrap_or([20, 20, 24])
-            })
-        });
-        if let Some(init_rgb) = cur {
-            if let Some(chosen) = pick_custom_color(hwnd, init_rgb) {
-                let state_opt = ACTIVE_UI.with(|cell| cell.borrow().as_ref().map(|d| d.state.clone()));
-                if let Some(state) = state_opt {
-                    let mut cfg = state.config_snapshot();
-                    cfg.tray_border_rgb = Some(chosen);
-                    state.apply_config(cfg);
-                }
-                InvalidateRect(hwnd, null(), 0);
-            }
         }
         return;
     }
@@ -1847,9 +1960,11 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
         UiAction::HideToTray,
     );
 
-    // 5. Lớp menu thả xuống chọn 7 kiểu gõ
+    // 5. Lớp menu thả xuống chọn 7 kiểu gõ hoặc bảng chọn màu nội bộ đồng bộ giao diện
     if data.method_dropdown_open && data.tab == Tab::Input {
         draw_method_dropdown_overlay(mem_dc, data, &cfg, &pal);
+    } else if data.color_picker.is_some() {
+        draw_color_picker_overlay(mem_dc, data, &cfg, &pal, w, h);
     }
 
     BitBlt(screen_hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
@@ -2877,7 +2992,7 @@ unsafe fn draw_tray_style_block(
     );
     data.hits.push(HitRegion {
         rect: fill_rc,
-        action: UiAction::PickCustomTrayFill,
+        action: UiAction::OpenColorPicker(ColorTarget::TrayFill),
     });
 
     // 2. Nút chọn màu viền
@@ -2932,7 +3047,7 @@ unsafe fn draw_tray_style_block(
     );
     data.hits.push(HitRegion {
         rect: border_rc,
-        action: UiAction::PickCustomTrayBorder,
+        action: UiAction::OpenColorPicker(ColorTarget::TrayBorder),
     });
 
     // Nút nhỏ bỏ viền (hiện gọn ngay cạnh khi đang bật viền)
@@ -3934,4 +4049,517 @@ unsafe fn draw_text(
         flags | DT_NOPREFIX,
     );
     SelectObject(hdc, old_font);
+}
+
+// ============================================================================
+// BẢNG CHỌN MÀU NỘI BỘ ĐỒNG BỘ GIAO DIỆN + XEM TRỰC TIẾP CHỮ V / E
+// ============================================================================
+
+#[inline]
+fn pt_in_rect(rc: RECT, x: i32, y: i32) -> bool {
+    x >= rc.left && x <= rc.right && y >= rc.top && y <= rc.bottom
+}
+
+fn rgb_to_hsv(rgb: [u8; 3]) -> (f32, f32, f32) {
+    let r = rgb[0] as f32 / 255.0;
+    let g = rgb[1] as f32 / 255.0;
+    let b = rgb[2] as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+
+    let h = if d <= 1e-6 {
+        0.0
+    } else if (max - r).abs() <= 1e-6 {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if (max - g).abs() <= 1e-6 {
+        60.0 * (((b - r) / d) + 2.0)
+    } else {
+        60.0 * (((r - g) / d) + 4.0)
+    };
+    let s = if max <= 1e-6 { 0.0 } else { d / max };
+    (h.clamp(0.0, 359.9), s.clamp(0.0, 1.0), max.clamp(0.0, 1.0))
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {
+    let h = h.rem_euclid(360.0);
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - (((h / 60.0) % 2.0) - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    [
+        ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn apply_picker_rgb_live(state: &SharedState, target: ColorTarget, rgb: [u8; 3], persist: bool) {
+    let to_save = {
+        let mut cfg = state.config.write();
+        match target {
+            ColorTarget::TrayFill => cfg.tray_fill_rgb = Some(rgb),
+            ColorTarget::TrayBorder => cfg.tray_border_rgb = Some(rgb),
+        }
+        if persist {
+            Some(cfg.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(cfg) = to_save {
+        let _ = cfg.save();
+    }
+    state.notify_tray_update();
+}
+
+/// Vẽ phổ chọn Độ bão hòa (S) × Độ sáng (V) mượt 32-bit kèm con trỏ vòng tròn 2 lớp.
+unsafe fn draw_sv_spectrum(hdc: HDC, rc: RECT, hue: f32, sat: f32, val: f32) {
+    let w = (rc.right - rc.left).max(4) as usize;
+    let h = (rc.bottom - rc.top).max(4) as usize;
+    let mut pixels = vec![0u8; w * h * 4];
+
+    let [hr, hg, hb] = hsv_to_rgb(hue, 1.0, 1.0);
+    let hrf = hr as f32;
+    let hgf = hg as f32;
+    let hbf = hb as f32;
+
+    let inv_w = 1.0 / (w.saturating_sub(1).max(1) as f32);
+    let inv_h = 1.0 / (h.saturating_sub(1).max(1) as f32);
+
+    for py in 0..h {
+        let v = 1.0 - (py as f32 * inv_h);
+        for px in 0..w {
+            let s = px as f32 * inv_w;
+            let r = (255.0 + (hrf - 255.0) * s) * v;
+            let g = (255.0 + (hgf - 255.0) * s) * v;
+            let b = (255.0 + (hbf - 255.0) * s) * v;
+            let idx = (py * w + px) * 4;
+            pixels[idx] = b.round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 2] = r.round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 3] = 255;
+        }
+    }
+
+    // Con trỏ vòng tròn 2 lớp (viền đen ngoài + viền trắng trong) để rõ trên cả nền sáng lẫn tối
+    let cx = sat.clamp(0.0, 1.0) * (w.saturating_sub(1) as f32);
+    let cy = (1.0 - val.clamp(0.0, 1.0)) * (h.saturating_sub(1) as f32);
+    let x0 = (cx.floor() as i32 - 8).max(0) as usize;
+    let x1 = (cx.ceil() as i32 + 8).min(w as i32 - 1) as usize;
+    let y0 = (cy.floor() as i32 - 8).max(0) as usize;
+    let y1 = (cy.ceil() as i32 + 8).min(h as i32 - 1) as usize;
+
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let dist = (px as f32 - cx).hypot(py as f32 - cy);
+            let idx = (py * w + px) * 4;
+            if (dist - 5.8).abs() <= 1.15 {
+                pixels[idx] = 255;
+                pixels[idx + 1] = 255;
+                pixels[idx + 2] = 255;
+            } else if (dist - 7.1).abs() <= 0.85 || (dist - 4.4).abs() <= 0.65 {
+                pixels[idx] = 24;
+                pixels[idx + 1] = 24;
+                pixels[idx + 2] = 28;
+            }
+        }
+    }
+
+    blit_bgra32(hdc, rc.left, rc.top, w as i32, h as i32, &pixels);
+}
+
+/// Vẽ thanh trượt dải sắc độ (Hue 0°→360°) dọc kèm vạch chỉ vị trí sắc nét.
+unsafe fn draw_hue_bar(hdc: HDC, rc: RECT, hue: f32) {
+    let w = (rc.right - rc.left).max(4) as usize;
+    let h = (rc.bottom - rc.top).max(4) as usize;
+    let mut pixels = vec![0u8; w * h * 4];
+    let inv_h = 1.0 / (h.saturating_sub(1).max(1) as f32);
+
+    for py in 0..h {
+        let hh = (py as f32 * inv_h) * 359.9;
+        let [r, g, b] = hsv_to_rgb(hh, 1.0, 1.0);
+        for px in 0..w {
+            let idx = (py * w + px) * 4;
+            pixels[idx] = b;
+            pixels[idx + 1] = g;
+            pixels[idx + 2] = r;
+            pixels[idx + 3] = 255;
+        }
+    }
+
+    let cy = ((hue.rem_euclid(360.0) / 360.0) * (h.saturating_sub(1) as f32)).round() as i32;
+    for dy in -2..=2 {
+        let py = cy + dy;
+        if py >= 0 && py < h as i32 {
+            let is_inner = dy.abs() <= 1;
+            let (cr, cg, cb) = if is_inner { (255, 255, 255) } else { (24, 24, 28) };
+            for px in 0..w {
+                let idx = (py as usize * w + px) * 4;
+                pixels[idx] = cb;
+                pixels[idx + 1] = cg;
+                pixels[idx + 2] = cr;
+            }
+        }
+    }
+
+    blit_bgra32(hdc, rc.left, rc.top, w as i32, h as i32, &pixels);
+}
+
+/// Bảng chọn màu nội bộ đồng bộ Dark/Light với MKey, có mẫu chữ V & E trực tiếp trên cả nền tối & sáng.
+unsafe fn draw_color_picker_overlay(
+    hdc: HDC,
+    data: &mut WindowData,
+    cfg: &AppConfig,
+    pal: &Palette,
+    w: i32,
+    h: i32,
+) {
+    let Some(mut cp) = data.color_picker else {
+        return;
+    };
+
+    // Chặn bấm nhầm các nút bên dưới khi bảng màu đang mở
+    data.hits.clear();
+
+    let pw = data.s(364);
+    let ph = data.s(340);
+    let px = (w - pw) / 2;
+    let py = (h - ph) / 2;
+    let panel = RECT {
+        left: px,
+        top: py,
+        right: px + pw,
+        bottom: py + ph,
+    };
+
+    // Đổ bóng nổi + nền thẻ đồng bộ giao diện
+    draw_rounded_card(
+        hdc,
+        RECT {
+            left: panel.left + data.s(2),
+            top: panel.top + data.s(5),
+            right: panel.right + data.s(2),
+            bottom: panel.bottom + data.s(5),
+        },
+        data.s(12),
+        pal.menu_shadow,
+        pal.menu_shadow,
+    );
+    draw_rounded_card(hdc, panel, data.s(12), pal.menu_bg, pal.menu_border);
+
+    let pad = data.s(16);
+    let inner_l = panel.left + pad;
+    let inner_r = panel.right - pad;
+    let inner_w = inner_r - inner_l;
+
+    // 1. Thanh tiêu đề + nút đóng [×]
+    let title = match cp.target {
+        ColorTarget::TrayFill => "Chọn màu chữ khay",
+        ColorTarget::TrayBorder => "Chọn màu viền khay",
+    };
+    draw_text(
+        hdc,
+        title,
+        RECT {
+            left: inner_l,
+            top: panel.top + data.s(10),
+            right: inner_r - data.s(32),
+            bottom: panel.top + data.s(34),
+        },
+        data.fonts.body_bold,
+        pal.text_primary,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+    let close_rc = RECT {
+        left: inner_r - data.s(26),
+        top: panel.top + data.s(10),
+        right: inner_r,
+        bottom: panel.top + data.s(34),
+    };
+    draw_button(
+        hdc,
+        data,
+        close_rc,
+        "×",
+        pal.menu_bg,
+        pal.row_hover,
+        pal.menu_bg,
+        pal.text_secondary,
+        UiAction::CloseColorPicker,
+    );
+    draw_divider(hdc, panel.left + 1, panel.top + data.s(40), pw - 2, pal.surface_border);
+
+    // 2. Khu vực xem trực tiếp mẫu chữ V & E trên cả Thanh tác vụ tối và sáng
+    let fill_rgb = cfg.effective_tray_fill();
+    let border_rgb = cfg.effective_tray_border();
+    let prev_top = panel.top + data.s(50);
+    let prev_h = data.s(42);
+    let gap = data.s(8);
+    let box_w = (inner_w - gap) / 2;
+    let icon_sz = data.s(22) as u32;
+
+    let previews = [
+        (inner_l, "Nền tối", rgb(24, 24, 28), rgb(176, 178, 186), rgb(52, 54, 62)),
+        (
+            inner_l + box_w + gap,
+            "Nền sáng",
+            rgb(242, 243, 247),
+            rgb(96, 100, 110),
+            rgb(212, 215, 222),
+        ),
+    ];
+    for (bx, lbl, bg_col, lbl_col, bd_col) in previews {
+        let brc = RECT {
+            left: bx,
+            top: prev_top,
+            right: bx + box_w,
+            bottom: prev_top + prev_h,
+        };
+        draw_rounded_card(hdc, brc, data.s(8), bg_col, bd_col);
+        draw_text(
+            hdc,
+            lbl,
+            RECT {
+                left: brc.left + data.s(10),
+                top: brc.top,
+                right: brc.left + data.s(72),
+                bottom: brc.bottom,
+            },
+            data.fonts.caption,
+            lbl_col,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let iy = brc.top + (prev_h - icon_sz as i32) / 2;
+        let e_x = brc.right - data.s(12) - icon_sz as i32;
+        let v_x = e_x - data.s(12) - icon_sz as i32;
+        draw_tray_preview_bitmap(hdc, v_x, iy, icon_sz, true, fill_rgb, border_rgb, bg_col);
+        draw_tray_preview_bitmap(hdc, e_x, iy, icon_sz, false, fill_rgb, border_rgb, bg_col);
+    }
+
+    // 3. Phổ màu 2D (SV) + thanh trượt sắc độ (Hue)
+    let spec_top = prev_top + prev_h + data.s(12);
+    let spec_h = data.s(126);
+    let hue_w = data.s(22);
+    let sv_rc = RECT {
+        left: inner_l,
+        top: spec_top,
+        right: inner_r - hue_w - data.s(10),
+        bottom: spec_top + spec_h,
+    };
+    let hue_rc = RECT {
+        left: inner_r - hue_w,
+        top: spec_top,
+        right: inner_r,
+        bottom: spec_top + spec_h,
+    };
+
+    // Viền mảnh 1px ôm sát vùng phổ màu & thanh Hue
+    draw_rounded_card(
+        hdc,
+        RECT {
+            left: sv_rc.left - 1,
+            top: sv_rc.top - 1,
+            right: sv_rc.right + 1,
+            bottom: sv_rc.bottom + 1,
+        },
+        data.s(2),
+        pal.surface_border,
+        pal.surface_border,
+    );
+    draw_sv_spectrum(hdc, sv_rc, cp.hue, cp.sat, cp.val);
+
+    draw_rounded_card(
+        hdc,
+        RECT {
+            left: hue_rc.left - 1,
+            top: hue_rc.top - 1,
+            right: hue_rc.right + 1,
+            bottom: hue_rc.bottom + 1,
+        },
+        data.s(2),
+        pal.surface_border,
+        pal.surface_border,
+    );
+    draw_hue_bar(hdc, hue_rc, cp.hue);
+
+    // 4. Hàng chấm màu chọn nhanh (gọn 1 hàng 12 chấm, có ô "Không viền" khi chỉnh viền)
+    let sw_cy = spec_top + spec_h + data.s(24);
+    let sw_r = data.s(7) as f32 + 0.5;
+    let sw_hit_r = data.s(11);
+    let sw_count = 12i32;
+    let sw_step = inner_w / sw_count;
+    let sw_start_x = inner_l + sw_step / 2;
+
+    let mut slot = 0i32;
+    if cp.target == ColorTarget::TrayBorder {
+        let cx = sw_start_x;
+        let idx = data.hits.len();
+        let hovered = data.hovered_idx == Some(idx);
+        draw_aa_none_swatch(
+            hdc,
+            cx,
+            sw_cy,
+            sw_r,
+            pal.track_bg,
+            pal.surface_border,
+            pal.danger_fg,
+            pal.text_primary,
+            pal.text_muted,
+            pal.menu_bg,
+            border_rgb.is_none(),
+            hovered,
+        );
+        data.hits.push(HitRegion {
+            rect: RECT {
+                left: cx - sw_hit_r,
+                top: sw_cy - sw_hit_r,
+                right: cx + sw_hit_r,
+                bottom: sw_cy + sw_hit_r,
+            },
+            action: UiAction::ClearTrayBorder,
+        });
+        slot = 1;
+    }
+
+    let active_opt = match cp.target {
+        ColorTarget::TrayFill => Some(fill_rgb),
+        ColorTarget::TrayBorder => border_rgb,
+    };
+    for &(_, prgb) in TRAY_COLOR_PRESETS.iter().take((sw_count - slot) as usize) {
+        let cx = sw_start_x + slot * sw_step;
+        let idx = data.hits.len();
+        let hovered = data.hovered_idx == Some(idx);
+        let selected = active_opt == Some(prgb);
+        draw_aa_color_swatch(
+            hdc,
+            cx,
+            sw_cy,
+            sw_r,
+            rgb_to_colorref(prgb),
+            pal.surface_border,
+            pal.text_primary,
+            pal.text_muted,
+            pal.menu_bg,
+            selected,
+            hovered,
+        );
+        data.hits.push(HitRegion {
+            rect: RECT {
+                left: cx - sw_hit_r,
+                top: sw_cy - sw_hit_r,
+                right: cx + sw_hit_r,
+                bottom: sw_cy + sw_hit_r,
+            },
+            action: UiAction::PickColorPreset(prgb),
+        });
+        slot += 1;
+    }
+
+    // 5. Chân bảng màu: chấm màu + mã HEX, nút Mặc định & nút Xong
+    let foot_top = panel.bottom - data.s(46);
+    draw_divider(hdc, panel.left + 1, foot_top, pw - 2, pal.surface_border);
+
+    let btn_top = foot_top + data.s(8);
+    let btn_bot = panel.bottom - data.s(8);
+    let foot_cy = (btn_top + btn_bot) / 2;
+
+    if let Some(cur_rgb) = active_opt {
+        draw_aa_color_swatch(
+            hdc,
+            inner_l + data.s(9),
+            foot_cy,
+            data.s(7) as f32,
+            rgb_to_colorref(cur_rgb),
+            pal.surface_border,
+            pal.text_primary,
+            pal.text_muted,
+            pal.menu_bg,
+            false,
+            false,
+        );
+        let hex = format!("#{:02X}{:02X}{:02X}", cur_rgb[0], cur_rgb[1], cur_rgb[2]);
+        draw_text(
+            hdc,
+            &hex,
+            RECT {
+                left: inner_l + data.s(24),
+                top: btn_top,
+                right: inner_l + data.s(110),
+                bottom: btn_bot,
+            },
+            data.fonts.body_bold,
+            pal.text_primary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+    } else {
+        draw_text(
+            hdc,
+            "Không viền",
+            RECT {
+                left: inner_l,
+                top: btn_top,
+                right: inner_l + data.s(110),
+                bottom: btn_bot,
+            },
+            data.fonts.caption,
+            pal.text_secondary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+    }
+
+    let done_rc = RECT {
+        left: inner_r - data.s(68),
+        top: btn_top,
+        right: inner_r,
+        bottom: btn_bot,
+    };
+    draw_button(
+        hdc,
+        data,
+        done_rc,
+        "Xong",
+        pal.cta_bg,
+        pal.cta_hover,
+        pal.cta_bg,
+        pal.cta_fg,
+        UiAction::CloseColorPicker,
+    );
+
+    let reset_rc = RECT {
+        left: done_rc.left - data.s(86),
+        top: btn_top,
+        right: done_rc.left - data.s(8),
+        bottom: btn_bot,
+    };
+    draw_button(
+        hdc,
+        data,
+        reset_rc,
+        "Mặc định",
+        pal.track_bg,
+        pal.row_hover,
+        pal.surface_border,
+        pal.text_secondary,
+        UiAction::ResetPickerColor,
+    );
+
+    cp.panel_rect = panel;
+    cp.sv_rect = sv_rc;
+    cp.hue_rect = hue_rc;
+    data.color_picker = Some(cp);
 }

@@ -19,8 +19,9 @@ fn main() {
     let rc_path = out_dir.join("mkey.rc");
     let res_obj = out_dir.join("mkey_res.o");
 
-    // 1. Tạo tệp mkey.ico đa độ phân giải (16, 24, 32, 48, 64, 128, 256 px) khớp logo squircle đỏ thẫm khắc âm V
-    let ico_bytes = build_multi_size_ico(&[16, 24, 32, 48, 64, 128, 256]);
+    // 1. Tạo tệp mkey.ico đa độ phân giải (16, 24, 32, 48, 64, 128 px) chuẩn DIB 32-bit
+    // Tránh nhúng 256px DIB không nén (bWidth=0) vì Windows 11 Explorer yêu cầu PNG cho cỡ 256px
+    let ico_bytes = build_multi_size_ico(&[16, 24, 32, 48, 64, 128]);
     fs::write(&ico_path, &ico_bytes).expect("Failed to write mkey.ico");
 
     // 2. Tạo tệp tài nguyên Windows .rc (Icon + Version Info)
@@ -144,7 +145,7 @@ fn build_ico_dib_entry(size: u32) -> Vec<u8> {
     buf.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
     buf.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
     buf.extend_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
-    buf.extend_from_slice(&(xor_bytes as u32).to_le_bytes()); // biSizeImage
+    buf.extend_from_slice(&0u32.to_le_bytes()); // biSizeImage = 0 (chuẩn BI_RGB cho Windows Explorer)
     buf.extend_from_slice(&0i32.to_le_bytes());
     buf.extend_from_slice(&0i32.to_le_bytes());
     buf.extend_from_slice(&0u32.to_le_bytes());
