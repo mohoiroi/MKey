@@ -21,10 +21,16 @@ fn main() {
 
         let config = AppConfig::load();
         let open_on_start = !config.start_minimized;
+        let auto_update = config.auto_update;
         let state = SharedState::new(config);
 
         // 1. Luồng nền gắn Keyboard/Mouse/WinEvent Hook
         mkey::platform::hook::spawn_hook_thread(state.clone());
+
+        // 1b. Tự động kiểm tra bản mới ngầm sau 3 giây (nếu người dùng bật Tự động cập nhật)
+        if auto_update {
+            mkey::platform::updater::spawn_check_update(state.clone(), 3, true);
+        }
 
         // 2. Luồng chính chạy System Tray + mở cửa sổ Cài đặt theo nhu cầu
         mkey::tray::run_tray_and_ui_loop(state.clone(), open_on_start);

@@ -621,3 +621,29 @@ fn spell_check_toggle_controls_non_standard_diacritics() {
     assert_eq!(simulate_typing(&mut strict_engine, "koo "), "koo ");
     assert_eq!(simulate_typing(&mut strict_engine, "zif "), "zif ");
 }
+
+#[test]
+fn updater_semver_and_github_release_parser() {
+    use mkey::platform::updater::{is_newer_version, parse_github_release_json, parse_semver};
+
+    assert_eq!(parse_semver("v0.1.0"), Some((0, 1, 0)));
+    assert_eq!(parse_semver("0.2"), Some((0, 2, 0)));
+    assert!(is_newer_version("0.1.0", "v0.1.1"));
+    assert!(is_newer_version("0.1.0", "v0.2.0"));
+    assert!(!is_newer_version("0.1.0", "v0.1.0"));
+    assert!(!is_newer_version("0.2.0", "v0.1.9"));
+
+    let sample = r#"{
+        "tag_name": "v0.2.0",
+        "html_url": "https://github.com/mohoiroi/MKey/releases/tag/v0.2.0",
+        "assets": [
+            {
+                "name": "MKey-v0.2.0-win64-portable.zip",
+                "browser_download_url": "https://github.com/mohoiroi/MKey/releases/download/v0.2.0/MKey-v0.2.0-win64-portable.zip"
+            }
+        ]
+    }"#;
+    let info = parse_github_release_json(sample).unwrap();
+    assert_eq!(info.version, "v0.2.0");
+    assert!(info.zip_url.unwrap().ends_with(".zip"));
+}

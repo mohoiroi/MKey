@@ -2,6 +2,7 @@
 pub mod hook;
 #[cfg(windows)]
 pub mod sender;
+pub mod updater;
 
 #[cfg(windows)]
 pub fn to_wide(s: &str) -> Vec<u16> {

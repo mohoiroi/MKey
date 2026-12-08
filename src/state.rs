@@ -1,6 +1,7 @@
 use crate::config::{AppConfig, InputMethod};
 use crate::engine::smart_switch::SmartSwitchManager;
 use crate::engine::VietEngine;
+use crate::platform::updater::UpdateStatus;
 use parking_lot::{Mutex, RwLock};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
@@ -17,6 +18,7 @@ pub struct SharedState {
     pub config: RwLock<AppConfig>,
     pub engine: Mutex<VietEngine>,
     pub smart_switch: Mutex<SmartSwitchManager>,
+    pub update_status: RwLock<UpdateStatus>,
     pub tray_hwnd: AtomicIsize,
     pub settings_hwnd: AtomicIsize,
     pub hook_thread_id: AtomicIsize,
@@ -34,6 +36,7 @@ impl SharedState {
             config: RwLock::new(config),
             engine: Mutex::new(engine),
             smart_switch: Mutex::new(smart_switch),
+            update_status: RwLock::new(UpdateStatus::Idle),
             tray_hwnd: AtomicIsize::new(0),
             settings_hwnd: AtomicIsize::new(0),
             hook_thread_id: AtomicIsize::new(0),
@@ -50,6 +53,15 @@ impl SharedState {
 
     pub fn is_vietnamese(&self) -> bool {
         self.config.read().vietnamese_enabled
+    }
+
+    pub fn update_status_snapshot(&self) -> UpdateStatus {
+        self.update_status.read().clone()
+    }
+
+    pub fn set_update_status(&self, status: UpdateStatus) {
+        *self.update_status.write() = status;
+        self.notify_ui_refresh();
     }
 
     /// Cập nhật toàn bộ cấu hình, đồng bộ engine, registry startup (nếu đổi), lưu đĩa & làm mới Tray/UI.

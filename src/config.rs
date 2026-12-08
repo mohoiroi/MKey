@@ -429,6 +429,9 @@ pub struct AppConfig {
     /// Tự động khởi động cùng Windows.
     #[serde(default)]
     pub run_with_windows: bool,
+    /// Tự động kiểm tra bản cập nhật mới từ GitHub khi khởi động.
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
     /// Bảng ghi nhớ ngôn ngữ theo tên file `.exe`.
     #[serde(default)]
     pub app_language_map: BTreeMap<String, bool>,
@@ -461,6 +464,7 @@ impl Default for AppConfig {
             tray_border_rgb: None,
             start_minimized: false,
             run_with_windows: false,
+            auto_update: true,
             app_language_map: BTreeMap::new(),
             macros: vec![
                 MacroEntry {

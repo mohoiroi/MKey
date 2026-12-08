@@ -4,6 +4,7 @@ use crate::config::{
     rgb_to_colorref, AppConfig, CustomHotkey, InputMethod, MacroEntry, ThemeMode, ToneStyle,
 };
 use crate::icon::{create_brand_icon, render_brand_logo_bgra, render_tray_icon_bgra};
+use crate::platform::updater::{spawn_check_update, spawn_install_update, UpdateStatus};
 use crate::platform::{
     is_windows_dark_mode, pick_custom_color, pick_export_config_path, pick_import_config_path,
     to_wide,
@@ -119,6 +120,8 @@ enum UiAction {
     PickCustomTrayBorder,
     ToggleRunWithWindows,
     ToggleStartMinimized,
+    ToggleAutoUpdate,
+    CheckOrInstallUpdate,
     ToggleMacroEnabled,
     ToggleMacroInEnglish,
     AddMacro,
@@ -1367,6 +1370,21 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
                 data.state.clear_smart_switch_history();
                 UiEffect::repaint_only()
             }
+            UiAction::CheckOrInstallUpdate => {
+                let status = data.state.update_status_snapshot();
+                match status {
+                    UpdateStatus::Checking | UpdateStatus::Downloading => {}
+                    UpdateStatus::Available {
+                        html_url, zip_url, ..
+                    } => {
+                        spawn_install_update(data.state.clone(), html_url, zip_url);
+                    }
+                    _ => {
+                        spawn_check_update(data.state.clone(), 0, false);
+                    }
+                }
+                UiEffect::repaint_only()
+            }
             UiAction::AddMacro => {
                 if let Some((e1, e2, s_raw, r_raw)) = macro_inputs {
                     let shortcut = s_raw.trim().to_string();
@@ -1420,6 +1438,7 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
                     }
                     UiAction::ToggleRunWithWindows => cfg.run_with_windows = !cfg.run_with_windows,
                     UiAction::ToggleStartMinimized => cfg.start_minimized = !cfg.start_minimized,
+                    UiAction::ToggleAutoUpdate => cfg.auto_update = !cfg.auto_update,
                     UiAction::ToggleMacroEnabled => cfg.macro_enabled = !cfg.macro_enabled,
                     UiAction::ToggleMacroInEnglish => {
                         cfg.macro_when_english = !cfg.macro_when_english
@@ -2094,14 +2113,22 @@ unsafe fn draw_input_tab(
         cw - pad_x * 2,
     );
 
-    // Hàng 3: Tùy chọn gõ dạng lưới 2×2 hiện đại, dễ quét mắt
+    // Hàng 3: Tùy chọn gõ — 1 thẻ hợp nhất chia lưới 2×2 bằng đường kẻ mảnh tinh tế
     let s2_y = hk_card.bottom + data.s(14);
     draw_section_label(hdc, data, pal, x, s2_y, cw, "Tùy chọn gõ");
 
     let grid_top = s2_y + data.s(20);
-    let tile_gap = data.s(10);
-    let tile_w = (cw - tile_gap) / 2;
-    let tile_h = if show_custom { data.s(68) } else { data.s(86) };
+    let row_h = if show_custom { data.s(70) } else { data.s(88) };
+    let grid_rc = RECT {
+        left: x,
+        top: grid_top,
+        right: x + cw,
+        bottom: grid_top + row_h * 2,
+    };
+    draw_rounded_card(hdc, grid_rc, data.s(10), pal.surface_bg, pal.surface_border);
+
+    let mid_x = x + cw / 2;
+    let mid_y = grid_top + row_h;
 
     let tiles = [
         (
@@ -2130,24 +2157,42 @@ unsafe fn draw_input_tab(
         ),
     ];
 
+    let inset = data.s(4);
     for (i, (title, desc, checked, action)) in tiles.into_iter().enumerate() {
-        let col = (i as i32) % 2;
-        let row = (i as i32) / 2;
-        let tx = x + col * (tile_w + tile_gap);
-        let ty = grid_top + row * (tile_h + tile_gap);
-        let trc = RECT {
-            left: tx,
-            top: ty,
-            right: if col == 1 { x + cw } else { tx + tile_w },
-            bottom: ty + tile_h,
+        let col = i % 2;
+        let row = i / 2;
+        let cell = RECT {
+            left: if col == 0 { grid_rc.left + inset } else { mid_x + inset },
+            top: if row == 0 { grid_rc.top + inset } else { mid_y + inset },
+            right: if col == 0 { mid_x - inset } else { grid_rc.right - inset },
+            bottom: if row == 0 { mid_y - inset } else { grid_rc.bottom - inset },
         };
-        draw_feature_tile(hdc, data, pal, trc, title, desc, checked, action);
+        draw_matrix_option_cell(hdc, data, pal, cell, title, desc, checked, action);
     }
+
+    // Đường kẻ chia 2×2 mảnh tinh tế nằm gọn bên trong thẻ
+    draw_divider(
+        hdc,
+        grid_rc.left + data.s(14),
+        mid_y,
+        cw - data.s(28),
+        pal.surface_border,
+    );
+    fill_rect(
+        hdc,
+        RECT {
+            left: mid_x,
+            top: grid_rc.top + data.s(12),
+            right: mid_x + 1,
+            bottom: grid_rc.bottom - data.s(12),
+        },
+        pal.surface_border,
+    );
 }
 
-/// Thẻ tính năng trong lưới 2×2 trang Bộ gõ: bấm cả thẻ để bật/tắt, viền sáng nhẹ khi đang bật.
+/// Ô tùy chọn gõ bên trong thẻ lưới 2×2 hợp nhất: gọn mắt, không viền hộp lặp, bấm cả ô để gạt.
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_feature_tile(
+unsafe fn draw_matrix_option_cell(
     hdc: HDC,
     data: &mut WindowData,
     pal: &Palette,
@@ -2160,12 +2205,13 @@ unsafe fn draw_feature_tile(
     let idx = data.hits.len();
     let hovered = data.hovered_idx == Some(idx);
     let bg = if hovered { pal.row_hover } else { pal.surface_bg };
-    let border = if hovered || checked { pal.selected_border } else { pal.surface_border };
-    draw_rounded_card(hdc, rc, data.s(10), bg, border);
+    if hovered {
+        draw_rounded_card(hdc, rc, data.s(7), bg, bg);
+    }
     data.hits.push(HitRegion { rect: rc, action });
 
-    let pad_x = data.s(13);
-    let pad_y = data.s(11);
+    let pad_x = data.s(11);
+    let pad_y = data.s(9);
     let toggle_w = data.s(36);
     let toggle_h = data.s(20);
     let tx = rc.right - pad_x - toggle_w;
@@ -2191,9 +2237,9 @@ unsafe fn draw_feature_tile(
         desc,
         RECT {
             left: rc.left + pad_x,
-            top: ty + toggle_h + data.s(7),
+            top: ty + toggle_h + data.s(6),
             right: rc.right - pad_x,
-            bottom: rc.bottom - data.s(8),
+            bottom: rc.bottom - data.s(6),
         },
         data.fonts.caption,
         pal.text_secondary,
@@ -2625,7 +2671,7 @@ unsafe fn draw_utilities_tab(
         UiAction::ToggleFixChromium,
     );
 
-    // Nhóm 2: Giao diện & Biểu tượng khay hệ thống (mở rộng bảng màu trong & màu viền + chọn màu RGB tự do)
+    // Nhóm 2: Giao diện & Hệ thống (Chủ đề + Màu khay + Khởi động + Ẩn khay + Tự động cập nhật)
     let s2_y = g1.bottom + data.s(20);
     draw_section_label(hdc, data, pal, x, s2_y, cw, "Giao diện & Hệ thống");
     let g2_top = s2_y + data.s(22);
@@ -2636,7 +2682,7 @@ unsafe fn draw_utilities_tab(
         left: x,
         top: g2_top,
         right: x + cw,
-        bottom: g2_top + theme_h + tray_palette_h + sys_row_h * 2 + data.s(16),
+        bottom: g2_top + theme_h + tray_palette_h + sys_row_h * 3 + data.s(18),
     };
     draw_rounded_card(hdc, g2, data.s(10), pal.surface_bg, pal.surface_border);
 
@@ -2686,11 +2732,63 @@ unsafe fn draw_utilities_tab(
         hdc,
         data,
         pal,
-        RECT { left: g2.left + data.s(6), top: r1_top + sys_row_h + data.s(2), right: g2.right - data.s(6), bottom: g2.bottom - data.s(4) },
+        RECT { left: g2.left + data.s(6), top: r1_top + sys_row_h + data.s(2), right: g2.right - data.s(6), bottom: r1_top + sys_row_h * 2 + data.s(2) },
         "Ẩn xuống khay khi mở",
         "Khởi chạy ẩn trực tiếp ở khay hệ thống",
         cfg.start_minimized,
         UiAction::ToggleStartMinimized,
+    );
+    draw_divider(hdc, g2.left + pad_x, r1_top + sys_row_h * 2 + data.s(3), cw - pad_x * 2, pal.surface_border);
+
+    // Hàng Tự động cập nhật (bật/tắt + nút Kiểm tra / Cập nhật ngay)
+    let upd_top = r1_top + sys_row_h * 2 + data.s(4);
+    let upd_status = data.state.update_status_snapshot();
+    let (upd_desc, upd_btn_lbl, is_avail) = match &upd_status {
+        UpdateStatus::Idle => (
+            "Tự kiểm tra bản mới từ GitHub khi mở".to_string(),
+            "Kiểm tra",
+            false,
+        ),
+        UpdateStatus::Checking => ("Đang kiểm tra bản mới...".to_string(), "Đang dò", false),
+        UpdateStatus::UpToDate => (
+            format!("Đã là bản mới nhất (v{})", APP_VERSION),
+            "Kiểm tra",
+            false,
+        ),
+        UpdateStatus::Available { version, .. } => (
+            format!("Đã có bản mới {} — sẵn sàng cài đặt", version),
+            "Cập nhật",
+            true,
+        ),
+        UpdateStatus::Downloading => ("Đang tải và cài đặt bản mới...".to_string(), "Đang tải", false),
+        UpdateStatus::Error(err) => (err.clone(), "Thử lại", false),
+    };
+    draw_clickable_toggle_row(
+        hdc,
+        data,
+        pal,
+        RECT { left: g2.left + data.s(6), top: upd_top, right: g2.right - data.s(6), bottom: g2.bottom - data.s(4) },
+        "Tự động cập nhật",
+        &upd_desc,
+        cfg.auto_update,
+        UiAction::ToggleAutoUpdate,
+    );
+    let upd_btn_rc = RECT {
+        left: g2.right - data.s(134),
+        top: upd_top + data.s(14),
+        right: g2.right - data.s(64),
+        bottom: upd_top + data.s(36),
+    };
+    draw_button(
+        hdc,
+        data,
+        upd_btn_rc,
+        upd_btn_lbl,
+        if is_avail { pal.cta_bg } else { pal.track_bg },
+        if is_avail { pal.cta_hover } else { pal.row_hover },
+        if is_avail { pal.cta_bg } else { pal.surface_border },
+        if is_avail { pal.cta_fg } else { pal.text_secondary },
+        UiAction::CheckOrInstallUpdate,
     );
 
     // Nhóm 3: Sao lưu & Phục hồi (Xuất / Nhập cài đặt .json)
