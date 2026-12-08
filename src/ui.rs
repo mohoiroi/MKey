@@ -1720,8 +1720,17 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
                     }
                     _ => {}
                 }
+                let need_admin = cfg.run_with_windows && cfg.run_as_admin && !is_running_as_admin();
                 data.state.apply_config(cfg);
-                UiEffect::repaint_only()
+                UiEffect {
+                    repaint: true,
+                    relaunch_admin_state: if need_admin {
+                        Some(data.state.clone())
+                    } else {
+                        None
+                    },
+                    ..UiEffect::none()
+                }
             }
         }
     });
@@ -1856,6 +1865,14 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
     if let Some(state) = effect.relaunch_admin_state {
         if relaunch_as_admin() {
             state.request_quit();
+        } else {
+            // Người dùng bấm Hủy trên hộp thoại UAC -> khôi phục lại công tắc về false để đồng bộ trạng thái
+            let mut reverted = state.config_snapshot();
+            if reverted.run_as_admin {
+                reverted.run_as_admin = false;
+                state.apply_config(reverted);
+                InvalidateRect(hwnd, null(), 0);
+            }
         }
         return;
     }

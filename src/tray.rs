@@ -13,7 +13,7 @@ use crate::state::{
 use crate::ui;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -24,16 +24,17 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, IsDialogMessageW, KillTimer,
-    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, TrackPopupMenu,
-    TranslateMessage, HICON, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
+    TrackPopupMenu, TranslateMessage, HICON, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    MF_UNCHECKED, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
 const WM_TRAY_CALLBACK: u32 = 0x8000 + 200;
 const TRAY_ICON_ID: u32 = 1;
 const TIMER_IDLE_TRIM: usize = 1;
 pub const WM_APP_SCHEDULE_TRIM: u32 = 0x8000 + 201;
+static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 const MENU_TOGGLE_VIET: usize = 1001;
 const MENU_METHOD_BASE: usize = 1100;
@@ -129,6 +130,12 @@ pub fn run_tray_and_ui_loop(state: Arc<SharedState>, open_settings_on_start: boo
             (cfg.effective_tray_fill(), cfg.effective_tray_border())
         };
         ensure_tray_icons_for_style(initial_fill, initial_border);
+
+        let msg_tb = to_wide("TaskbarCreated");
+        WM_TASKBAR_CREATED.store(
+            RegisterWindowMessageW(msg_tb.as_ptr()),
+            Ordering::Relaxed,
+        );
 
         let nid = build_notify_data(hwnd, &state);
         Shell_NotifyIconW(NIM_ADD, &nid);
@@ -335,7 +342,17 @@ unsafe extern "system" fn tray_wnd_proc(
             PostQuitMessage(0);
             0
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => {
+            let tb = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
+            if tb != 0 && msg == tb {
+                if let Some(state) = TRAY_STATE.get() {
+                    let nid = build_notify_data(hwnd, state);
+                    Shell_NotifyIconW(NIM_ADD, &nid);
+                }
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
     }
 }
 

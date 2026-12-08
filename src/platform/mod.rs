@@ -623,26 +623,13 @@ pub fn is_system_ime_open(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     }
 }
 
-/// Đăng ký hoặc hủy khởi động cùng Windows:
-/// - Nếu `run_as_admin == true`: tạo tác vụ ẩn `MKeyAutoStart` qua Task Scheduler (`/RL HIGHEST`) để tự mở quyền Admin không hiện UAC.
-/// - Nếu `run_as_admin == false`: dùng khóa `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` chuẩn.
+/// Lấy đường dẫn đầy đủ tới tệp `MKey.exe` đang chạy.
 #[cfg(windows)]
-pub fn set_run_on_startup(enabled: bool, run_as_admin: bool) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+fn current_exe_path_string() -> Option<String> {
+    use std::ptr::null_mut;
     use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
-    use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-        KEY_SET_VALUE, REG_SZ,
-    };
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let subkey = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let value_name = to_wide("MKey");
-    let legacy_name = to_wide("VietKeyRS");
-
-    let exe_path = unsafe {
+    unsafe {
         let mut exe_buf = [0u16; 512];
         let len = GetModuleFileNameW(null_mut(), exe_buf.as_mut_ptr(), exe_buf.len() as u32);
         if len == 0 {
@@ -650,15 +637,105 @@ pub fn set_run_on_startup(enabled: bool, run_as_admin: bool) -> Result<(), Strin
         } else {
             Some(String::from_utf16_lossy(&exe_buf[..len as usize]))
         }
+    }
+}
+
+/// Xóa mục khởi động thường (`HKCU\...\Run\MKey` & `VietKeyRS`) để tránh mở lại bản chưa có Admin gây bật hộp thoại UAC.
+#[cfg(windows)]
+fn clear_hkcu_run_entries() {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
     };
 
-    // Luôn dọn tác vụ Task Scheduler cũ khi tắt hoặc chuyển sang chế độ thường
+    let subkey = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    let value_name = to_wide("MKey");
+    let legacy_name = to_wide("VietKeyRS");
+
+    unsafe {
+        let mut hkey: HKEY = null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut hkey)
+            == ERROR_SUCCESS
+        {
+            let _ = RegDeleteValueW(hkey, value_name.as_ptr());
+            let _ = RegDeleteValueW(hkey, legacy_name.as_ptr());
+            RegCloseKey(hkey);
+        }
+    }
+}
+
+/// Đăng ký hoặc hủy khởi động cùng Windows:
+/// - Nếu `run_as_admin == true`: xóa `HKCU\Run` (không ghi fallback gây hiện UAC) và tạo tác vụ `MKeyAutoStart`
+///   qua Task Scheduler (`/RL HIGHEST`, cho phép chạy khi dùng pin & không giới hạn thời gian chạy).
+/// - Nếu `run_as_admin == false`: xóa `MKeyAutoStart` và dùng khóa `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+#[cfg(windows)]
+pub fn set_run_on_startup(enabled: bool, run_as_admin: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_SET_VALUE, REG_SZ,
+    };
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe_path = current_exe_path_string();
+
     if !enabled || !run_as_admin {
         let _ = std::process::Command::new("schtasks.exe")
             .args(["/Delete", "/TN", "MKeyAutoStart", "/F"])
             .creation_flags(CREATE_NO_WINDOW)
             .status();
     }
+
+    if enabled && run_as_admin {
+        clear_hkcu_run_entries();
+        if !is_running_as_admin() {
+            // Chưa có quyền Admin: tiến trình sau khi nâng quyền UAC sẽ tự đồng bộ tác vụ MKeyAutoStart trong main.rs
+            return Err("Cần quyền Quản trị viên để đăng ký tác vụ không UAC".into());
+        }
+        let Some(ref path) = exe_path else {
+            return Err("Không lấy được đường dẫn tệp thực thi".into());
+        };
+        let tr = format!("\"{}\"", path);
+        let ok = std::process::Command::new("schtasks.exe")
+            .args([
+                "/Create",
+                "/TN",
+                "MKeyAutoStart",
+                "/TR",
+                &tr,
+                "/SC",
+                "ONLOGON",
+                "/RL",
+                "HIGHEST",
+                "/F",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return Err("Không tạo được tác vụ MKeyAutoStart".into());
+        }
+
+        // Gỡ giới hạn chạy 72h & cho phép khởi chạy bình thường kể cả khi laptop đang dùng pin
+        let _ = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Set-ScheduledTask -TaskName 'MKeyAutoStart' -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew) | Out-Null",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        return Ok(());
+    }
+
+    let subkey = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    let value_name = to_wide("MKey");
+    let legacy_name = to_wide("VietKeyRS");
 
     unsafe {
         let mut hkey: HKEY = null_mut();
@@ -673,50 +750,9 @@ pub fn set_run_on_startup(enabled: bool, run_as_admin: bool) -> Result<(), Strin
             return Err(format!("Không mở được Registry Run (mã lỗi {})", status));
         }
 
-        // Dọn khóa cũ VietKeyRS nếu từng bật trước đây
         let _ = RegDeleteValueW(hkey, legacy_name.as_ptr());
 
-        let res = if enabled && run_as_admin {
-            // Xóa HKCU\Run để không chạy trùng 2 bản
-            let _ = RegDeleteValueW(hkey, value_name.as_ptr());
-            if let Some(ref path) = exe_path {
-                let tr = format!("\"{}\"", path);
-                let ok = std::process::Command::new("schtasks.exe")
-                    .args([
-                        "/Create",
-                        "/TN",
-                        "MKeyAutoStart",
-                        "/TR",
-                        &tr,
-                        "/SC",
-                        "ONLOGON",
-                        "/RL",
-                        "HIGHEST",
-                        "/F",
-                    ])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if ok {
-                    Ok(())
-                } else {
-                    // Dự phòng ghi HKCU\Run nếu chưa có quyền Admin để tạo Scheduled Task
-                    let cmd = to_wide(&tr);
-                    let byte_len = (cmd.len() * 2) as u32;
-                    let _ = RegSetValueExW(
-                        hkey,
-                        value_name.as_ptr(),
-                        0,
-                        REG_SZ,
-                        cmd.as_ptr() as *const u8,
-                        byte_len,
-                    );
-                    Ok(())
-                }
-            } else {
-                Err("Không lấy được đường dẫn tệp thực thi".into())
-            }
-        } else if enabled {
+        let res = if enabled {
             if let Some(ref path) = exe_path {
                 let cmd = to_wide(&format!("\"{}\"", path));
                 let byte_len = (cmd.len() * 2) as u32;
@@ -744,6 +780,41 @@ pub fn set_run_on_startup(enabled: bool, run_as_admin: bool) -> Result<(), Strin
         let _ = null::<u16>();
         RegCloseKey(hkey);
         res
+    }
+}
+
+/// Đồng bộ lại tác vụ khởi động quyền Admin mỗi khi tiến trình đã nâng quyền khởi chạy:
+/// tự động dọn `HKCU\Run\MKey` còn sót (vốn gây bật hộp thoại UAC khi mở máy) và cập nhật `MKeyAutoStart`.
+#[cfg(windows)]
+pub fn sync_elevated_startup_task() {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if !is_running_as_admin() {
+        return;
+    }
+    clear_hkcu_run_entries();
+
+    let Some(path) = current_exe_path_string() else {
+        return;
+    };
+    let path_lower = path.to_ascii_lowercase();
+    let up_to_date = std::process::Command::new("schtasks.exe")
+        .args(["/Query", "/TN", "MKeyAutoStart", "/XML"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| {
+            let xml = String::from_utf8_lossy(&o.stdout).to_ascii_lowercase();
+            xml.contains(&path_lower)
+                && xml.contains("<runlevel>highestavailable</runlevel>")
+                && xml.contains("<disallowstartifonbatteries>false</disallowstartifonbatteries>")
+                && xml.contains("<executiontimelimit>pt0s</executiontimelimit>")
+        });
+
+    if !up_to_date {
+        let _ = set_run_on_startup(true, true);
     }
 }
 

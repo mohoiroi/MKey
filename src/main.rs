@@ -32,6 +32,15 @@ fn main() {
                 None => return,
             };
         }
+
+        // Sau khi đã chạy với quyền Admin: tự động thay HKCU\Run (gây bật UAC khi khởi động máy) bằng Task Scheduler /RL HIGHEST
+        if config.run_with_windows && config.run_as_admin && mkey::platform::is_running_as_admin() {
+            let _ = std::thread::Builder::new()
+                .name("mkey-startup-sync".into())
+                .spawn(|| {
+                    mkey::platform::sync_elevated_startup_task();
+                });
+        }
         let open_on_start = !config.start_minimized;
         let auto_update = config.auto_update;
         let state = SharedState::new(config);
