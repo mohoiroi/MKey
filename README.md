@@ -3,7 +3,7 @@
 **Bộ gõ tiếng Việt tối giản, hiệu năng cao cho Windows** , không phụ thuộc thư viện hay DLL ngoài.  
 
 
-![Version](https://img.shields.io/badge/version-v0.1.0-8E0000)
+![Version](https://img.shields.io/badge/version-v0.2.0-8E0000)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-18181B)
 ![License](https://img.shields.io/badge/license-MIT-22C55E)
 
@@ -11,7 +11,7 @@
 
 ## Tải về & Sử dụng nhanh (Portable)
 
-1. Tải bản mới nhất tại **[GitHub Releases](https://github.com/mohoiroi/MKey/releases/latest)** (`MKey-v0.1.0-win64-portable.zip`).
+1. Tải bản mới nhất tại **[GitHub Releases](https://github.com/mohoiroi/MKey/releases/latest)** (`MKey-v0.2.0-win64-portable.zip` hoặc trực tiếp `MKey.exe`).
 2. Giải nén và chạy trực tiếp `MKey.exe` (không cần cài đặt).
 3. Tệp `config.json` sẽ tự động được tạo và lưu **ngay bên cạnh `MKey.exe`** — thuận tiện mang theo hoặc sao lưu toàn bộ cấu hình.
 
@@ -36,12 +36,12 @@
 - **Tự viết hoa đầu câu**: Tự động viết hoa sau dấu kết câu và khi xuống dòng.
 - **Sửa lỗi gợi ý trình duyệt & Chromium**: Khắc phục lỗi tự điền trên thanh địa chỉ trình duyệt, Excel và các trình duyệt nhân Chromium (Chrome, Edge, Brave, Cốc Cốc).
 - **Gõ tắt (Macro)**: Tự động thay thế theo chữ hoa/thường (`dc→được`, `Dc→Được`, `DC→ĐƯỢC`), tùy chọn dùng cả khi gõ tiếng Anh.
-- **Xuất / Nhập cấu hình**: Sao lưu và khôi phục toàn bộ thiết lập qua tệp `.json`.
+- **Xuất / Nhập cấu hình & Tự động cập nhật**: Sao lưu và khôi phục thiết lập qua tệp `.json`; tự động kiểm tra và cập nhật 1 chạm từ GitHub Releases (có thể bật/tắt trong *Tiện ích*).
 
 ### Giao diện & Tài nguyên
 - **Win32 GDI / DWM gốc**: Giao diện sạch gọn, hỗ trợ DPI cao (100%–200%), chủ đề **Hệ thống / Sáng / Tối**, bộ chuyển `[ Anh | Việt ]` trượt mượt theo thời gian thực.
-- **Biểu tượng khay hệ thống (`V` / `E`)**: Nền trong suốt 100%, tùy chỉnh riêng **Màu trong** và **Màu viền** với bảng 16.7 triệu màu RGB gốc của Windows kèm ô xem trước trực tiếp.
-- **Siêu nhẹ**: ~5 MB RAM khi mở cửa sổ (~2 MB khi ẩn xuống khay hệ thống), đóng gói thành 1 tệp thực thi duy nhất `MKey.exe` đã nhúng sẵn biểu tượng đa độ phân giải (16→256 px).
+- **Biểu tượng khay hệ thống (`V` / `E`)**: Nền trong suốt 100%, bảng chọn màu nội bộ đồng bộ Dark/Light với **xem trực tiếp chữ `V` / `E` trên cả nền tối và nền sáng**, tùy chỉnh riêng **Màu chữ** và **Màu viền**.
+- **Siêu nhẹ**: ~5 MB RAM khi mở cửa sổ (~2 MB khi ẩn xuống khay hệ thống), đóng gói thành 1 tệp thực thi duy nhất `MKey.exe` đã nhúng sẵn biểu tượng đa độ phân giải (16→128 px).
 
 ---
 
@@ -69,7 +69,7 @@ cargo build --release
 │   ├── state.rs            # Trạng thái dùng chung giữa Hook và UI
 │   ├── tray.rs             # Vòng lặp khay hệ thống Windows
 │   └── ui.rs               # Giao diện Win32 GDI/DWM
-└── tests/engine_tests.rs   # 19 bài kiểm thử tự động cho lõi bộ gõ & cấu hình
+└── tests/engine_tests.rs   # 20 bài kiểm thử tự động cho lõi bộ gõ, updater & cấu hình
 ```
 
 ---
