@@ -27,8 +27,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     InvalidateRect, LineTo, MoveToEx, RestoreDC, RoundRect, SaveDC, SelectObject, SetBkColor,
     SetBkMode, SetDIBitsToDevice, SetTextColor, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, FW_BOLD,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_BOLD,
     FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
     PS_SOLID, SRCCOPY, TRANSPARENT,
 };
@@ -2113,24 +2112,21 @@ unsafe fn draw_input_tab(
         cw - pad_x * 2,
     );
 
-    // Hàng 3: Tùy chọn gõ — 1 thẻ hợp nhất chia lưới 2×2 bằng đường kẻ mảnh tinh tế
+    // Hàng 3: Tùy chọn gõ — 1 thẻ danh sách dọc 4 hàng đồng bộ hoàn toàn với tab Tiện ích
     let s2_y = hk_card.bottom + data.s(14);
     draw_section_label(hdc, data, pal, x, s2_y, cw, "Tùy chọn gõ");
 
-    let grid_top = s2_y + data.s(20);
-    let row_h = if show_custom { data.s(70) } else { data.s(88) };
-    let grid_rc = RECT {
+    let g2_top = s2_y + data.s(20);
+    let row_h = if show_custom { data.s(41) } else { data.s(54) };
+    let g2 = RECT {
         left: x,
-        top: grid_top,
+        top: g2_top,
         right: x + cw,
-        bottom: grid_top + row_h * 2,
+        bottom: g2_top + row_h * 4 + data.s(10),
     };
-    draw_rounded_card(hdc, grid_rc, data.s(10), pal.surface_bg, pal.surface_border);
+    draw_rounded_card(hdc, g2, data.s(10), pal.surface_bg, pal.surface_border);
 
-    let mid_x = x + cw / 2;
-    let mid_y = grid_top + row_h;
-
-    let tiles = [
+    let rows = [
         (
             "Bỏ dấu tự do",
             "Đặt dấu ở bất kỳ vị trí nào trong từ",
@@ -2138,8 +2134,8 @@ unsafe fn draw_input_tab(
             UiAction::ToggleFreeTone,
         ),
         (
-            "Quick Telex",
-            "Ghép phụ âm kép (cc→ch, nn→ng, tt→th...)",
+            "Gõ nhanh Quick Telex",
+            "Tự động ghép phụ âm kép (cc→ch, nn→ng, tt→th...)",
             cfg.quick_telex,
             UiAction::ToggleQuickTelex,
         ),
@@ -2150,101 +2146,36 @@ unsafe fn draw_input_tab(
             UiAction::ToggleSpellCheck,
         ),
         (
-            "Khôi phục tiếng Anh",
+            "Tự khôi phục từ tiếng Anh",
             "Tự trả nguyên gốc khi gõ từ tiếng Anh",
             cfg.smart_english_restore,
             UiAction::ToggleSmartRestore,
         ),
     ];
 
-    let inset = data.s(4);
-    for (i, (title, desc, checked, action)) in tiles.into_iter().enumerate() {
-        let col = i % 2;
-        let row = i / 2;
-        let cell = RECT {
-            left: if col == 0 { grid_rc.left + inset } else { mid_x + inset },
-            top: if row == 0 { grid_rc.top + inset } else { mid_y + inset },
-            right: if col == 0 { mid_x - inset } else { grid_rc.right - inset },
-            bottom: if row == 0 { mid_y - inset } else { grid_rc.bottom - inset },
-        };
-        draw_matrix_option_cell(hdc, data, pal, cell, title, desc, checked, action);
+    for (i, (title, desc, checked, action)) in rows.into_iter().enumerate() {
+        let idx = i as i32;
+        let ry = g2.top + data.s(4) + idx * row_h + idx;
+        if i > 0 {
+            draw_divider(hdc, g2.left + pad_x, ry - 1, cw - pad_x * 2, pal.surface_border);
+        }
+        let r_bot = if i == 3 { g2.bottom - data.s(4) } else { ry + row_h };
+        draw_clickable_toggle_row(
+            hdc,
+            data,
+            pal,
+            RECT {
+                left: g2.left + data.s(6),
+                top: ry,
+                right: g2.right - data.s(6),
+                bottom: r_bot,
+            },
+            title,
+            desc,
+            checked,
+            action,
+        );
     }
-
-    // Đường kẻ chia 2×2 mảnh tinh tế nằm gọn bên trong thẻ
-    draw_divider(
-        hdc,
-        grid_rc.left + data.s(14),
-        mid_y,
-        cw - data.s(28),
-        pal.surface_border,
-    );
-    fill_rect(
-        hdc,
-        RECT {
-            left: mid_x,
-            top: grid_rc.top + data.s(12),
-            right: mid_x + 1,
-            bottom: grid_rc.bottom - data.s(12),
-        },
-        pal.surface_border,
-    );
-}
-
-/// Ô tùy chọn gõ bên trong thẻ lưới 2×2 hợp nhất: gọn mắt, không viền hộp lặp, bấm cả ô để gạt.
-#[allow(clippy::too_many_arguments)]
-unsafe fn draw_matrix_option_cell(
-    hdc: HDC,
-    data: &mut WindowData,
-    pal: &Palette,
-    rc: RECT,
-    title: &str,
-    desc: &str,
-    checked: bool,
-    action: UiAction,
-) {
-    let idx = data.hits.len();
-    let hovered = data.hovered_idx == Some(idx);
-    let bg = if hovered { pal.row_hover } else { pal.surface_bg };
-    if hovered {
-        draw_rounded_card(hdc, rc, data.s(7), bg, bg);
-    }
-    data.hits.push(HitRegion { rect: rc, action });
-
-    let pad_x = data.s(11);
-    let pad_y = data.s(9);
-    let toggle_w = data.s(36);
-    let toggle_h = data.s(20);
-    let tx = rc.right - pad_x - toggle_w;
-    let ty = rc.top + pad_y;
-
-    draw_text(
-        hdc,
-        title,
-        RECT {
-            left: rc.left + pad_x,
-            top: ty,
-            right: tx - data.s(8),
-            bottom: ty + toggle_h,
-        },
-        data.fonts.body_bold,
-        pal.text_primary,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-    );
-    draw_toggle_visual(hdc, data, pal, tx, ty, toggle_w, toggle_h, checked, hovered, bg);
-
-    draw_text(
-        hdc,
-        desc,
-        RECT {
-            left: rc.left + pad_x,
-            top: ty + toggle_h + data.s(6),
-            right: rc.right - pad_x,
-            bottom: rc.bottom - data.s(6),
-        },
-        data.fonts.caption,
-        pal.text_secondary,
-        DT_LEFT | DT_WORDBREAK,
-    );
 }
 
 /// Khối tùy chỉnh phím tắt trực quan: hiển thị tổ hợp dạng phím bấm + nút Ghi phím tự do + 3 nút chọn nhanh.
