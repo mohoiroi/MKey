@@ -415,6 +415,37 @@ pub fn pick_import_config_path(owner: windows_sys::Win32::Foundation::HWND) -> O
     None
 }
 
+/// Mở bảng chọn màu RGB đầy đủ gốc của Windows (`ChooseColorW`) cho màu trong hoặc màu viền Tray Icon.
+#[cfg(windows)]
+pub fn pick_custom_color(
+    owner: windows_sys::Win32::Foundation::HWND,
+    initial_rgb: [u8; 3],
+) -> Option<[u8; 3]> {
+    use std::mem::{size_of, zeroed};
+    use std::sync::Mutex;
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        ChooseColorW, CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW,
+    };
+
+    static CUSTOM_SLOTS: Mutex<[u32; 16]> = Mutex::new([0x00FF_FFFF; 16]);
+    let mut slots = CUSTOM_SLOTS.lock().ok()?;
+
+    let init_col = crate::config::rgb_to_colorref(initial_rgb);
+    unsafe {
+        let mut cc: CHOOSECOLORW = zeroed();
+        cc.lStructSize = size_of::<CHOOSECOLORW>() as u32;
+        cc.hwndOwner = owner;
+        cc.rgbResult = init_col;
+        cc.lpCustColors = slots.as_mut_ptr();
+        cc.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR;
+
+        if ChooseColorW(&mut cc) != 0 {
+            return Some(crate::config::colorref_to_rgb(cc.rgbResult));
+        }
+    }
+    None
+}
+
 /// Kiểm tra xem IME hệ thống (tiếng Nhật / Trung / Hàn) có đang mở không (port từ `OpenKey.cpp`).
 #[cfg(windows)]
 pub fn is_system_ime_open(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {

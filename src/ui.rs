@@ -1,11 +1,13 @@
 #![cfg(windows)]
 
 use crate::config::{
-    AppConfig, CustomHotkey, InputMethod, MacroEntry, ThemeMode, ToneStyle, TrayIconColor,
+    rgb_label, rgb_to_colorref, AppConfig, CustomHotkey, InputMethod, MacroEntry, ThemeMode,
+    ToneStyle, TRAY_COLOR_PRESETS,
 };
-use crate::icon::{create_brand_icon, render_brand_logo_bgra};
+use crate::icon::{create_brand_icon, render_brand_logo_bgra, render_tray_icon_bgra};
 use crate::platform::{
-    is_windows_dark_mode, pick_export_config_path, pick_import_config_path, to_wide,
+    is_windows_dark_mode, pick_custom_color, pick_export_config_path, pick_import_config_path,
+    to_wide,
 };
 use crate::state::{SharedState, WM_APP_HOTKEY_REC_KEY, WM_APP_UI_REFRESH};
 use std::cell::RefCell;
@@ -25,7 +27,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     InvalidateRect, LineTo, MoveToEx, RestoreDC, RoundRect, SaveDC, SelectObject, SetBkColor,
     SetBkMode, SetDIBitsToDevice, SetTextColor, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_BOLD,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
+    DT_WORDBREAK, FW_BOLD,
     FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
     PS_SOLID, SRCCOPY, TRANSPARENT,
 };
@@ -112,7 +115,10 @@ enum UiAction {
     ToggleFixBrowser,
     ToggleFixChromium,
     SetThemeMode(ThemeMode),
-    SetTrayIconColor(TrayIconColor),
+    SetTrayFillRgb([u8; 3]),
+    PickCustomTrayFill,
+    SetTrayBorderRgb(Option<[u8; 3]>),
+    PickCustomTrayBorder,
     ToggleRunWithWindows,
     ToggleStartMinimized,
     ToggleMacroEnabled,
@@ -135,6 +141,8 @@ struct UiEffect {
     focus_main_window: bool,
     export_config: bool,
     import_config: bool,
+    pick_tray_fill: bool,
+    pick_tray_border: bool,
     close_window: bool,
     quit_state: Option<Arc<SharedState>>,
 }
@@ -150,6 +158,8 @@ impl UiEffect {
             focus_main_window: false,
             export_config: false,
             import_config: false,
+            pick_tray_fill: false,
+            pick_tray_border: false,
             close_window: false,
             quit_state: None,
         }
@@ -1341,12 +1351,26 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
                     ..UiEffect::none()
                 }
             }
-            UiAction::SetTrayIconColor(color) => {
+            UiAction::SetTrayFillRgb(rgb) => {
                 let mut cfg = data.state.config_snapshot();
-                cfg.tray_icon_color = color;
+                cfg.tray_fill_rgb = Some(rgb);
                 data.state.apply_config(cfg);
                 UiEffect::repaint_only()
             }
+            UiAction::PickCustomTrayFill => UiEffect {
+                pick_tray_fill: true,
+                ..UiEffect::none()
+            },
+            UiAction::SetTrayBorderRgb(opt) => {
+                let mut cfg = data.state.config_snapshot();
+                cfg.tray_border_rgb = opt;
+                data.state.apply_config(cfg);
+                UiEffect::repaint_only()
+            }
+            UiAction::PickCustomTrayBorder => UiEffect {
+                pick_tray_border: true,
+                ..UiEffect::none()
+            },
             UiAction::ClearSmartSwitch => {
                 data.state.clear_smart_switch_history();
                 UiEffect::repaint_only()
@@ -1509,6 +1533,48 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
                 }
             }
             InvalidateRect(hwnd, null(), 0);
+        }
+        return;
+    }
+    if effect.pick_tray_fill {
+        let cur = ACTIVE_UI.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|d| d.state.config.read().effective_tray_fill())
+        });
+        if let Some(init_rgb) = cur {
+            if let Some(chosen) = pick_custom_color(hwnd, init_rgb) {
+                let state_opt = ACTIVE_UI.with(|cell| cell.borrow().as_ref().map(|d| d.state.clone()));
+                if let Some(state) = state_opt {
+                    let mut cfg = state.config_snapshot();
+                    cfg.tray_fill_rgb = Some(chosen);
+                    state.apply_config(cfg);
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+        return;
+    }
+    if effect.pick_tray_border {
+        let cur = ACTIVE_UI.with(|cell| {
+            cell.borrow().as_ref().map(|d| {
+                d.state
+                    .config
+                    .read()
+                    .effective_tray_border()
+                    .unwrap_or([20, 20, 24])
+            })
+        });
+        if let Some(init_rgb) = cur {
+            if let Some(chosen) = pick_custom_color(hwnd, init_rgb) {
+                let state_opt = ACTIVE_UI.with(|cell| cell.borrow().as_ref().map(|d| d.state.clone()));
+                if let Some(state) = state_opt {
+                    let mut cfg = state.config_snapshot();
+                    cfg.tray_border_rgb = Some(chosen);
+                    state.apply_config(cfg);
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
         }
         return;
     }
@@ -1903,41 +1969,35 @@ unsafe fn draw_input_tab(
     y: i32,
     cw: i32,
 ) {
-    draw_section_label(hdc, data, pal, x, y, cw, "Thiết lập chung");
-
     let show_custom = cfg.input_method == InputMethod::Custom;
-    let g1_top = y + data.s(20);
-    let g1_h = if show_custom {
-        data.s(224)
-    } else {
-        data.s(172)
-    };
-    let g1 = RECT {
-        left: x,
-        top: g1_top,
-        right: x + cw,
-        bottom: g1_top + g1_h,
-    };
-    draw_rounded_card(hdc, g1, data.s(10), pal.surface_bg, pal.surface_border);
-
     let pad_x = data.s(14);
-    let label_w = data.s(96);
+    let col_gap = data.s(12);
 
-    // Hàng 1: Kiểu gõ
-    let r1_y = g1.top + data.s(9);
+    // Hàng 1 (Bento 2 cột ngang): [ Kiểu gõ ]  |  [ Quy tắc bỏ dấu ]
+    let top_h = data.s(74);
+    let left_w = data.s(226);
+    let right_w = cw - left_w - col_gap;
+
+    let c_method = RECT {
+        left: x,
+        top: y,
+        right: x + left_w,
+        bottom: y + top_h,
+    };
+    draw_rounded_card(hdc, c_method, data.s(10), pal.surface_bg, pal.surface_border);
     draw_text(
         hdc,
         "Kiểu gõ",
-        RECT { left: g1.left + pad_x, top: r1_y, right: g1.left + pad_x + label_w, bottom: r1_y + data.s(32) },
-        data.fonts.body_bold,
-        pal.text_primary,
+        RECT { left: c_method.left + pad_x, top: c_method.top + data.s(10), right: c_method.right - pad_x, bottom: c_method.top + data.s(26) },
+        data.fonts.caption,
+        pal.text_secondary,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
     let drop_rc = RECT {
-        left: g1.left + pad_x + label_w + data.s(6),
-        top: r1_y + data.s(1),
-        right: g1.right - pad_x,
-        bottom: r1_y + data.s(31),
+        left: c_method.left + pad_x,
+        top: c_method.top + data.s(32),
+        right: c_method.right - pad_x,
+        bottom: c_method.bottom - data.s(11),
     };
     data.dropdown_anchor = drop_rc;
     let d_idx = data.hits.len();
@@ -1952,14 +2012,14 @@ unsafe fn draw_input_tab(
     draw_text(
         hdc,
         cfg.input_method.label(),
-        RECT { left: drop_rc.left + data.s(11), top: drop_rc.top, right: drop_rc.right - data.s(28), bottom: drop_rc.bottom },
+        RECT { left: drop_rc.left + data.s(11), top: drop_rc.top, right: drop_rc.right - data.s(26), bottom: drop_rc.bottom },
         data.fonts.body_bold,
         pal.text_primary,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
     draw_chevron(
         hdc,
-        drop_rc.right - data.s(15),
+        drop_rc.right - data.s(14),
         (drop_rc.top + drop_rc.bottom) / 2,
         data.s(4),
         data.method_dropdown_open,
@@ -1970,103 +2030,206 @@ unsafe fn draw_input_tab(
         action: UiAction::ToggleMethodDropdown,
     });
 
-    let mut next_y = g1.top + data.s(48);
-    if show_custom {
-        draw_custom_keymap_strip(hdc, data, cfg, pal, g1.left + pad_x, next_y, cw - pad_x * 2);
-        next_y += data.s(52);
+    // Thẻ phải: Quy tắc bỏ dấu
+    let c_tone = RECT {
+        left: c_method.right + col_gap,
+        top: y,
+        right: c_method.right + col_gap + right_w,
+        bottom: y + top_h,
+    };
+    draw_rounded_card(hdc, c_tone, data.s(10), pal.surface_bg, pal.surface_border);
+    draw_text(
+        hdc,
+        "Quy tắc bỏ dấu",
+        RECT { left: c_tone.left + pad_x, top: c_tone.top + data.s(10), right: c_tone.right - pad_x, bottom: c_tone.top + data.s(26) },
+        data.fonts.caption,
+        pal.text_secondary,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+    let tone_track = RECT {
+        left: c_tone.left + pad_x,
+        top: c_tone.top + data.s(32),
+        right: c_tone.right - pad_x,
+        bottom: c_tone.bottom - data.s(11),
+    };
+    draw_rounded_card(hdc, tone_track, data.s(7), pal.track_bg, pal.surface_border);
+    let tone_opts = [
+        ("Mới (hoà)", cfg.tone_style == ToneStyle::Modern, UiAction::SetToneStyle(ToneStyle::Modern)),
+        ("Cũ (hòa)", cfg.tone_style == ToneStyle::Classic, UiAction::SetToneStyle(ToneStyle::Classic)),
+    ];
+    let t_inner = tone_track.right - tone_track.left - data.s(4);
+    let t_w = t_inner / 2;
+    for (i, (lbl, active, act)) in tone_opts.into_iter().enumerate() {
+        let orc = RECT {
+            left: tone_track.left + data.s(2) + (i as i32) * t_w,
+            top: tone_track.top + data.s(2),
+            right: if i == 1 { tone_track.right - data.s(2) } else { tone_track.left + data.s(2) + t_w },
+            bottom: tone_track.bottom - data.s(2),
+        };
+        let idx = data.hits.len();
+        let hov = data.hovered_idx == Some(idx);
+        if active {
+            draw_rounded_card(hdc, orc, data.s(5), pal.selected_bg, pal.selected_border);
+        } else if hov {
+            draw_rounded_card(hdc, orc, data.s(5), pal.row_hover, pal.row_hover);
+        }
+        draw_text(
+            hdc,
+            lbl,
+            orc,
+            if active { data.fonts.body_bold } else { data.fonts.body },
+            if active { pal.selected_fg } else { pal.text_secondary },
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        data.hits.push(HitRegion { rect: orc, action: act });
     }
 
-    draw_divider(hdc, g1.left + pad_x, next_y, cw - pad_x * 2, pal.surface_border);
+    let mut next_y = c_method.bottom + data.s(10);
 
-    // Hàng 2: Bỏ dấu
-    draw_segmented_row(
-        hdc,
-        data,
-        pal,
-        g1.left + pad_x,
-        next_y + data.s(7),
-        cw - pad_x * 2,
-        "Bỏ dấu",
-        &[
-            ("Mới (hoà, thuý)", cfg.tone_style == ToneStyle::Modern, UiAction::SetToneStyle(ToneStyle::Modern)),
-            ("Cũ (hòa, thúy)", cfg.tone_style == ToneStyle::Classic, UiAction::SetToneStyle(ToneStyle::Classic)),
-        ],
-    );
+    // Dải tùy chỉnh 10 phím (chỉ hiện khi chọn kiểu gõ Tự định nghĩa)
+    if show_custom {
+        let custom_rc = RECT {
+            left: x,
+            top: next_y,
+            right: x + cw,
+            bottom: next_y + data.s(60),
+        };
+        draw_rounded_card(hdc, custom_rc, data.s(10), pal.surface_bg, pal.surface_border);
+        draw_custom_keymap_strip(
+            hdc,
+            data,
+            cfg,
+            pal,
+            custom_rc.left + pad_x,
+            custom_rc.top + data.s(6),
+            cw - pad_x * 2,
+        );
+        next_y = custom_rc.bottom + data.s(10);
+    }
 
-    let hk_div = next_y + data.s(47);
-    draw_divider(hdc, g1.left + pad_x, hk_div, cw - pad_x * 2, pal.surface_border);
-
-    // Hàng 3: Phím chuyển thông minh (mọi phím trừ ESC)
+    // Hàng 2: Thẻ Phím chuyển thông minh độc lập
+    let hk_card_h = data.s(78);
+    let hk_card = RECT {
+        left: x,
+        top: next_y,
+        right: x + cw,
+        bottom: next_y + hk_card_h,
+    };
+    draw_rounded_card(hdc, hk_card, data.s(10), pal.surface_bg, pal.surface_border);
     draw_flexible_hotkey_block(
         hdc,
         data,
         cfg,
         pal,
-        g1.left + pad_x,
-        hk_div + data.s(9),
+        hk_card.left + pad_x,
+        hk_card.top + data.s(10),
         cw - pad_x * 2,
     );
 
-    // Nhóm 2: Tùy chọn gõ (4 tùy chọn rõ ràng: Bỏ dấu tự do, Quick Telex, Kiểm tra chính tả, Khôi phục tiếng Anh)
-    let s2_y = g1.bottom + data.s(14);
+    // Hàng 3: Tùy chọn gõ dạng lưới 2×2 hiện đại, dễ quét mắt
+    let s2_y = hk_card.bottom + data.s(14);
     draw_section_label(hdc, data, pal, x, s2_y, cw, "Tùy chọn gõ");
 
-    let g2_top = s2_y + data.s(18);
-    let row_h = if show_custom { data.s(38) } else { data.s(46) };
-    let g2_h = row_h * 4 + data.s(10);
-    let g2 = RECT {
-        left: x,
-        top: g2_top,
-        right: x + cw,
-        bottom: g2_top + g2_h,
-    };
-    draw_rounded_card(hdc, g2, data.s(10), pal.surface_bg, pal.surface_border);
+    let grid_top = s2_y + data.s(20);
+    let tile_gap = data.s(10);
+    let tile_w = (cw - tile_gap) / 2;
+    let tile_h = if show_custom { data.s(68) } else { data.s(86) };
 
-    draw_clickable_toggle_row(
+    let tiles = [
+        (
+            "Bỏ dấu tự do",
+            "Đặt dấu ở bất kỳ vị trí nào trong từ",
+            cfg.free_tone_placement,
+            UiAction::ToggleFreeTone,
+        ),
+        (
+            "Quick Telex",
+            "Ghép phụ âm kép (cc→ch, nn→ng, tt→th...)",
+            cfg.quick_telex,
+            UiAction::ToggleQuickTelex,
+        ),
+        (
+            "Kiểm tra chính tả",
+            "Chỉ bỏ dấu khi âm tiết tiếng Việt hợp lệ",
+            cfg.spell_check,
+            UiAction::ToggleSpellCheck,
+        ),
+        (
+            "Khôi phục tiếng Anh",
+            "Tự trả nguyên gốc khi gõ từ tiếng Anh",
+            cfg.smart_english_restore,
+            UiAction::ToggleSmartRestore,
+        ),
+    ];
+
+    for (i, (title, desc, checked, action)) in tiles.into_iter().enumerate() {
+        let col = (i as i32) % 2;
+        let row = (i as i32) / 2;
+        let tx = x + col * (tile_w + tile_gap);
+        let ty = grid_top + row * (tile_h + tile_gap);
+        let trc = RECT {
+            left: tx,
+            top: ty,
+            right: if col == 1 { x + cw } else { tx + tile_w },
+            bottom: ty + tile_h,
+        };
+        draw_feature_tile(hdc, data, pal, trc, title, desc, checked, action);
+    }
+}
+
+/// Thẻ tính năng trong lưới 2×2 trang Bộ gõ: bấm cả thẻ để bật/tắt, viền sáng nhẹ khi đang bật.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_feature_tile(
+    hdc: HDC,
+    data: &mut WindowData,
+    pal: &Palette,
+    rc: RECT,
+    title: &str,
+    desc: &str,
+    checked: bool,
+    action: UiAction,
+) {
+    let idx = data.hits.len();
+    let hovered = data.hovered_idx == Some(idx);
+    let bg = if hovered { pal.row_hover } else { pal.surface_bg };
+    let border = if hovered || checked { pal.selected_border } else { pal.surface_border };
+    draw_rounded_card(hdc, rc, data.s(10), bg, border);
+    data.hits.push(HitRegion { rect: rc, action });
+
+    let pad_x = data.s(13);
+    let pad_y = data.s(11);
+    let toggle_w = data.s(36);
+    let toggle_h = data.s(20);
+    let tx = rc.right - pad_x - toggle_w;
+    let ty = rc.top + pad_y;
+
+    draw_text(
         hdc,
-        data,
-        pal,
-        RECT { left: g2.left + data.s(6), top: g2.top + data.s(4), right: g2.right - data.s(6), bottom: g2.top + data.s(4) + row_h },
-        "Bỏ dấu tự do",
-        "Đặt dấu ở bất kỳ vị trí nào trong từ",
-        cfg.free_tone_placement,
-        UiAction::ToggleFreeTone,
+        title,
+        RECT {
+            left: rc.left + pad_x,
+            top: ty,
+            right: tx - data.s(8),
+            bottom: ty + toggle_h,
+        },
+        data.fonts.body_bold,
+        pal.text_primary,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
-    draw_divider(hdc, g2.left + pad_x, g2.top + data.s(5) + row_h, cw - pad_x * 2, pal.surface_border);
+    draw_toggle_visual(hdc, data, pal, tx, ty, toggle_w, toggle_h, checked, hovered, bg);
 
-    draw_clickable_toggle_row(
+    draw_text(
         hdc,
-        data,
-        pal,
-        RECT { left: g2.left + data.s(6), top: g2.top + data.s(6) + row_h, right: g2.right - data.s(6), bottom: g2.top + data.s(6) + row_h * 2 },
-        "Gõ nhanh Quick Telex",
-        "Tự động ghép phụ âm kép (cc→ch, nn→ng, tt→th...)",
-        cfg.quick_telex,
-        UiAction::ToggleQuickTelex,
-    );
-    draw_divider(hdc, g2.left + pad_x, g2.top + data.s(6) + row_h * 2, cw - pad_x * 2, pal.surface_border);
-
-    draw_clickable_toggle_row(
-        hdc,
-        data,
-        pal,
-        RECT { left: g2.left + data.s(6), top: g2.top + data.s(7) + row_h * 2, right: g2.right - data.s(6), bottom: g2.top + data.s(7) + row_h * 3 },
-        "Kiểm tra chính tả",
-        "Chỉ bỏ dấu khi âm tiết tiếng Việt hợp lệ",
-        cfg.spell_check,
-        UiAction::ToggleSpellCheck,
-    );
-    draw_divider(hdc, g2.left + pad_x, g2.top + data.s(7) + row_h * 3, cw - pad_x * 2, pal.surface_border);
-
-    draw_clickable_toggle_row(
-        hdc,
-        data,
-        pal,
-        RECT { left: g2.left + data.s(6), top: g2.top + data.s(8) + row_h * 3, right: g2.right - data.s(6), bottom: g2.bottom - data.s(4) },
-        "Tự khôi phục từ tiếng Anh",
-        "Tự trả nguyên gốc khi gõ từ tiếng Anh",
-        cfg.smart_english_restore,
-        UiAction::ToggleSmartRestore,
+        desc,
+        RECT {
+            left: rc.left + pad_x,
+            top: ty + toggle_h + data.s(7),
+            right: rc.right - pad_x,
+            bottom: rc.bottom - data.s(8),
+        },
+        data.fonts.caption,
+        pal.text_secondary,
+        DT_LEFT | DT_WORDBREAK,
     );
 }
 
@@ -2494,18 +2657,18 @@ unsafe fn draw_utilities_tab(
         UiAction::ToggleFixChromium,
     );
 
-    // Nhóm 2: Giao diện & Hệ thống (thoáng rộng, dễ nhìn)
+    // Nhóm 2: Giao diện & Biểu tượng khay hệ thống (mở rộng bảng màu trong & màu viền + chọn màu RGB tự do)
     let s2_y = g1.bottom + data.s(20);
     draw_section_label(hdc, data, pal, x, s2_y, cw, "Giao diện & Hệ thống");
     let g2_top = s2_y + data.s(22);
     let theme_h = data.s(48);
-    let color_h = data.s(48);
+    let tray_palette_h = data.s(142);
     let sys_row_h = data.s(54);
     let g2 = RECT {
         left: x,
         top: g2_top,
         right: x + cw,
-        bottom: g2_top + theme_h + color_h + sys_row_h * 2 + data.s(14),
+        bottom: g2_top + theme_h + tray_palette_h + sys_row_h * 2 + data.s(16),
     };
     draw_rounded_card(hdc, g2, data.s(10), pal.surface_bg, pal.surface_border);
 
@@ -2525,20 +2688,20 @@ unsafe fn draw_utilities_tab(
     );
     draw_divider(hdc, g2.left + pad_x, g2.top + theme_h + data.s(2), cw - pad_x * 2, pal.surface_border);
 
-    let color_top = g2.top + theme_h + data.s(3);
-    draw_tray_color_row(
+    let color_top = g2.top + theme_h + data.s(4);
+    draw_tray_style_block(
         hdc,
         data,
         pal,
         g2.left + pad_x,
         color_top,
         cw - pad_x * 2,
-        color_h,
-        cfg.tray_icon_color,
+        cfg.effective_tray_fill(),
+        cfg.effective_tray_border(),
     );
-    draw_divider(hdc, g2.left + pad_x, color_top + color_h + data.s(2), cw - pad_x * 2, pal.surface_border);
+    draw_divider(hdc, g2.left + pad_x, color_top + tray_palette_h + data.s(1), cw - pad_x * 2, pal.surface_border);
 
-    let r1_top = color_top + color_h + data.s(4);
+    let r1_top = color_top + tray_palette_h + data.s(4);
     draw_clickable_toggle_row(
         hdc,
         data,
@@ -2649,49 +2812,104 @@ unsafe fn draw_utilities_tab(
     g3.bottom - y
 }
 
-unsafe fn draw_tray_color_row(
+/// Khối tùy chỉnh màu biểu tượng khay mở rộng: 13 màu gợi ý + chọn màu RGB tự do cho cả **Màu trong** và **Màu viền**,
+/// kèm ô xem trước trực tiếp chữ `V` và `E`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_tray_style_block(
     hdc: HDC,
     data: &mut WindowData,
     pal: &Palette,
     x: i32,
     y: i32,
     w: i32,
-    h: i32,
-    selected: TrayIconColor,
+    fill_rgb: [u8; 3],
+    border_rgb: Option<[u8; 3]>,
 ) {
-    let label_w = data.s(96);
+    // Dòng tiêu đề + ô xem trước V / E trực tiếp
     draw_text(
         hdc,
-        "Màu khay",
-        RECT { left: x, top: y, right: x + label_w, bottom: y + h },
+        "Biểu tượng khay",
+        RECT { left: x, top: y + data.s(4), right: x + data.s(180), bottom: y + data.s(26) },
         data.fonts.body_bold,
         pal.text_primary,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
 
-    let mut sx = x + label_w + data.s(8);
-    let cy = y + h / 2;
-    let r = data.s(8);
-    let gap = data.s(9);
+    let prev_box = RECT {
+        left: x + w - data.s(64),
+        top: y + data.s(2),
+        right: x + w,
+        bottom: y + data.s(28),
+    };
+    draw_rounded_card(hdc, prev_box, data.s(6), pal.track_bg, pal.surface_border);
+    let icon_sz = data.s(18) as u32;
+    draw_tray_preview_bitmap(
+        hdc,
+        prev_box.left + data.s(9),
+        prev_box.top + data.s(4),
+        icon_sz,
+        true,
+        fill_rgb,
+        border_rgb,
+        pal.track_bg,
+    );
+    draw_tray_preview_bitmap(
+        hdc,
+        prev_box.left + data.s(36),
+        prev_box.top + data.s(4),
+        icon_sz,
+        false,
+        fill_rgb,
+        border_rgb,
+        pal.track_bg,
+    );
 
-    for color in TrayIconColor::ALL {
-        let hit_r = r + data.s(4);
+    // 1. Hàng chọn Màu trong (13 màu gợi ý + nút "+" mở bảng màu RGB đầy đủ)
+    let r1_label_y = y + data.s(34);
+    let fill_lbl = rgb_label(fill_rgb);
+    draw_text(
+        hdc,
+        "Màu trong",
+        RECT { left: x, top: r1_label_y, right: x + data.s(110), bottom: r1_label_y + data.s(16) },
+        data.fonts.caption,
+        pal.text_secondary,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+    draw_text(
+        hdc,
+        &fill_lbl,
+        RECT { left: x + data.s(110), top: r1_label_y, right: x + w, bottom: r1_label_y + data.s(16) },
+        data.fonts.caption,
+        pal.text_muted,
+        DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+    );
+
+    let r1_cy = r1_label_y + data.s(30);
+    let r = data.s(7) as f32 + 0.5;
+    let step = data.s(25);
+    let mut sx = x + data.s(10);
+    let mut fill_is_preset = false;
+
+    for &(_, rgb) in TRAY_COLOR_PRESETS {
+        let hit_r = data.s(11);
         let rc = RECT {
             left: sx - hit_r,
-            top: cy - hit_r,
+            top: r1_cy - hit_r,
             right: sx + hit_r,
-            bottom: cy + hit_r,
+            bottom: r1_cy + hit_r,
         };
         let idx = data.hits.len();
         let hovered = data.hovered_idx == Some(idx);
-        let is_sel = selected == color;
-
+        let is_sel = fill_rgb == rgb;
+        if is_sel {
+            fill_is_preset = true;
+        }
         draw_aa_color_swatch(
             hdc,
             sx,
-            cy,
-            r as f32,
-            color.colorref(),
+            r1_cy,
+            r,
+            rgb_to_colorref(rgb),
             pal.surface_border,
             pal.text_primary,
             pal.text_muted,
@@ -2699,22 +2917,248 @@ unsafe fn draw_tray_color_row(
             is_sel,
             hovered,
         );
-
         data.hits.push(HitRegion {
             rect: rc,
-            action: UiAction::SetTrayIconColor(color),
+            action: UiAction::SetTrayFillRgb(rgb),
         });
-        sx += r * 2 + gap;
+        sx += step;
     }
 
+    let custom_fill_rc = RECT {
+        left: sx - data.s(4),
+        top: r1_cy - data.s(11),
+        right: (sx - data.s(4) + data.s(54)).min(x + w),
+        bottom: r1_cy + data.s(11),
+    };
+    draw_button(
+        hdc,
+        data,
+        custom_fill_rc,
+        "+ Màu",
+        if !fill_is_preset { pal.selected_bg } else { pal.track_bg },
+        pal.row_hover,
+        if !fill_is_preset { pal.selected_border } else { pal.surface_border },
+        if !fill_is_preset { pal.selected_fg } else { pal.text_secondary },
+        UiAction::PickCustomTrayFill,
+    );
+
+    // 2. Hàng chọn Màu viền (Không viền + 13 màu gợi ý + nút "+ Màu" mở bảng màu RGB đầy đủ)
+    let r2_label_y = r1_cy + data.s(24);
+    let border_lbl = border_rgb
+        .map(rgb_label)
+        .unwrap_or_else(|| "Không viền".to_string());
     draw_text(
         hdc,
-        selected.label(),
-        RECT { left: sx + data.s(2), top: y, right: x + w, bottom: y + h },
+        "Màu viền",
+        RECT { left: x, top: r2_label_y, right: x + data.s(110), bottom: r2_label_y + data.s(16) },
         data.fonts.caption,
         pal.text_secondary,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+    draw_text(
+        hdc,
+        &border_lbl,
+        RECT { left: x + data.s(110), top: r2_label_y, right: x + w, bottom: r2_label_y + data.s(16) },
+        data.fonts.caption,
+        pal.text_muted,
         DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
     );
+
+    let r2_cy = r2_label_y + data.s(30);
+    let step_b = data.s(24);
+    let mut bx = x + data.s(10);
+
+    // Nút chấm "Không viền" (vòng tròn gạch chéo đỏ tinh tế)
+    {
+        let hit_r = data.s(11);
+        let rc = RECT {
+            left: bx - hit_r,
+            top: r2_cy - hit_r,
+            right: bx + hit_r,
+            bottom: r2_cy + hit_r,
+        };
+        let idx = data.hits.len();
+        let hovered = data.hovered_idx == Some(idx);
+        let is_sel = border_rgb.is_none();
+        draw_aa_none_swatch(
+            hdc,
+            bx,
+            r2_cy,
+            r,
+            pal.track_bg,
+            pal.surface_border,
+            pal.danger_fg,
+            pal.text_primary,
+            pal.text_muted,
+            pal.surface_bg,
+            is_sel,
+            hovered,
+        );
+        data.hits.push(HitRegion {
+            rect: rc,
+            action: UiAction::SetTrayBorderRgb(None),
+        });
+        bx += step_b;
+    }
+
+    let mut border_is_preset = border_rgb.is_none();
+    for &(_, rgb) in TRAY_COLOR_PRESETS {
+        let hit_r = data.s(11);
+        let rc = RECT {
+            left: bx - hit_r,
+            top: r2_cy - hit_r,
+            right: bx + hit_r,
+            bottom: r2_cy + hit_r,
+        };
+        let idx = data.hits.len();
+        let hovered = data.hovered_idx == Some(idx);
+        let is_sel = border_rgb == Some(rgb);
+        if is_sel {
+            border_is_preset = true;
+        }
+        draw_aa_color_swatch(
+            hdc,
+            bx,
+            r2_cy,
+            r,
+            rgb_to_colorref(rgb),
+            pal.surface_border,
+            pal.text_primary,
+            pal.text_muted,
+            pal.surface_bg,
+            is_sel,
+            hovered,
+        );
+        data.hits.push(HitRegion {
+            rect: rc,
+            action: UiAction::SetTrayBorderRgb(Some(rgb)),
+        });
+        bx += step_b;
+    }
+
+    let custom_border_rc = RECT {
+        left: bx - data.s(4),
+        top: r2_cy - data.s(11),
+        right: (bx - data.s(4) + data.s(54)).min(x + w),
+        bottom: r2_cy + data.s(11),
+    };
+    draw_button(
+        hdc,
+        data,
+        custom_border_rc,
+        "+ Màu",
+        if !border_is_preset { pal.selected_bg } else { pal.track_bg },
+        pal.row_hover,
+        if !border_is_preset { pal.selected_border } else { pal.surface_border },
+        if !border_is_preset { pal.selected_fg } else { pal.text_secondary },
+        UiAction::PickCustomTrayBorder,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_tray_preview_bitmap(
+    hdc: HDC,
+    x: i32,
+    y: i32,
+    size: u32,
+    vietnamese: bool,
+    fill_rgb: [u8; 3],
+    border_rgb: Option<[u8; 3]>,
+    bg: COLORREF,
+) {
+    let mut pixels = render_tray_icon_bgra(vietnamese, size, fill_rgb, border_rgb);
+    let (bg_b, bg_g, bg_r) = colorref_bgr_f32(bg);
+    for px in pixels.chunks_exact_mut(4) {
+        let a = px[3] as f32 / 255.0;
+        let inv = 1.0 - a;
+        px[0] = (px[0] as f32 + bg_b * inv).round().clamp(0.0, 255.0) as u8;
+        px[1] = (px[1] as f32 + bg_g * inv).round().clamp(0.0, 255.0) as u8;
+        px[2] = (px[2] as f32 + bg_r * inv).round().clamp(0.0, 255.0) as u8;
+        px[3] = 255;
+    }
+    blit_bgra32(hdc, x, y, size as i32, size as i32, &pixels);
+}
+
+/// Vẽ chấm tròn "Không viền" khử răng cưa 4x4 SSAA có nét gạch chéo tinh tế.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_aa_none_swatch(
+    hdc: HDC,
+    cx: i32,
+    cy: i32,
+    r: f32,
+    fill: COLORREF,
+    border: COLORREF,
+    slash: COLORREF,
+    ring_active: COLORREF,
+    ring_hover: COLORREF,
+    under_bg: COLORREF,
+    selected: bool,
+    hovered: bool,
+) {
+    let half = (r + 4.5).ceil() as i32;
+    let sz = (half * 2 + 1) as usize;
+    let mut pixels = vec![0u8; sz * sz * 4];
+    let center = half as f32 + 0.5;
+
+    let (fb, fg, fr) = colorref_bgr_f32(fill);
+    let (bb, bg, br) = colorref_bgr_f32(border);
+    let (sb, sg, sr) = colorref_bgr_f32(slash);
+    let (ab, ag, ar) = colorref_bgr_f32(ring_active);
+    let (hb, hg, hr) = colorref_bgr_f32(ring_hover);
+    let (ub, ug, ur) = colorref_bgr_f32(under_bg);
+
+    let r_inner = (r - 1.05).max(1.0);
+    let r_ring_in = r + 1.45;
+    let r_ring_out = r + 3.05;
+    let r_hover_out = r + 2.0;
+
+    const SUB: usize = 4;
+    const INV_SUB2: f32 = 1.0 / ((SUB * SUB) as f32);
+
+    for py in 0..sz {
+        for px in 0..sz {
+            let mut acc_r = 0.0_f32;
+            let mut acc_g = 0.0_f32;
+            let mut acc_b = 0.0_f32;
+
+            for sy in 0..SUB {
+                let fy = py as f32 + (sy as f32 + 0.5) / SUB as f32;
+                for sx in 0..SUB {
+                    let fx = px as f32 + (sx as f32 + 0.5) / SUB as f32;
+                    let dx = fx - center;
+                    let dy = fy - center;
+                    let dist = dx.hypot(dy);
+                    let diag_dist = (dx + dy).abs() * 0.7071;
+                    let (cr, cg, cb) = if dist <= r_inner {
+                        if diag_dist <= 0.95 {
+                            (sr, sg, sb)
+                        } else {
+                            (fr, fg, fb)
+                        }
+                    } else if dist <= r {
+                        (br, bg, bb)
+                    } else if selected && dist >= r_ring_in && dist <= r_ring_out {
+                        (ar, ag, ab)
+                    } else if !selected && hovered && dist <= r_hover_out {
+                        (hr, hg, hb)
+                    } else {
+                        (ur, ug, ub)
+                    };
+                    acc_r += cr;
+                    acc_g += cg;
+                    acc_b += cb;
+                }
+            }
+
+            let idx = (py * sz + px) * 4;
+            pixels[idx] = (acc_b * INV_SUB2).round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 1] = (acc_g * INV_SUB2).round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 2] = (acc_r * INV_SUB2).round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 3] = 255;
+        }
+    }
+
+    blit_bgra32(hdc, cx - half, cy - half, sz as i32, sz as i32, &pixels);
 }
 
 unsafe fn draw_about_tab(

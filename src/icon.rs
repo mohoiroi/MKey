@@ -1,10 +1,8 @@
 //! Module biểu tượng MKey tách biệt rõ ràng:
-//! 1. Logo ứng dụng (`create_brand_icon`): logo đỏ thẫm khắc âm chữ `V` tạo hình `M` trên nền trắng bo góc.
+//! 1. Logo ứng dụng (`create_brand_icon`): khối squircle đỏ thẫm (`#8E0000`) full-bleed khắc âm chữ `V` trắng mở đáy.
 //! 2. Biểu tượng khay hệ thống (`create_tray_icon`): nền TRONG SUỐT hoàn toàn, chữ `V` / `E`
-//!    render bằng `Segoe UI Bold` độ phân giải cao, tự căn chỉnh khung quang học (86% chiều cao)
-//!    và tô màu tùy chọn theo `TrayIconColor`.
+//!    render bằng `Segoe UI Bold` độ phân giải cao, hỗ trợ tùy chỉnh cả **màu trong** và **màu viền** RGB đầy đủ.
 
-use crate::config::TrayIconColor;
 #[cfg(windows)]
 use crate::platform::to_wide;
 #[cfg(windows)]
@@ -26,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, GetSystemMetrics, HICON, ICONINFO, SM_CXICON, SM_CXSMICON,
 };
 
-/// Render logo MKey đỏ thẫm (`#8E0000`) khắc âm chữ `V` tạo hình `M` trên nền trắng bo góc
+/// Render logo MKey squircle đỏ thẫm (`#8E0000`) full-bleed khắc âm chữ `V` trắng mở xuống đáy
 /// (premultiplied BGRA, siêu lấy mẫu 4x4 SSAA) cho thanh tiêu đề, Taskbar và trang Thông tin.
 pub fn render_brand_logo_bgra(size: u32) -> Vec<u8> {
     let s = size as usize;
@@ -50,22 +48,20 @@ pub fn render_brand_logo_bgra(size: u32) -> Vec<u8> {
                     let nx = fx * 2.0 - 1.0;
                     let ny = fy * 2.0 - 1.0;
 
-                    let d_tile = sd_rounded_box(nx, ny, 0.94, 0.94, 0.24);
-                    if d_tile > 0.0 {
+                    // Khối squircle bo tròn mềm toàn khung (superellipse p = 4.6) đúng tỷ lệ logo mới
+                    let d_outer = sd_squircle(nx, ny, 0.96, 4.6);
+                    if d_outer > 0.0 {
                         continue;
                     }
 
-                    // Khối chữ nhật bo góc đỏ thẫm (#8E0000) cắt âm hình chữ V mở xuống đáy
-                    let d_box = sd_rounded_box(nx, ny, 0.72, 0.62, 0.14);
-                    let d_arm_l = sd_capsule(nx, ny, -0.32, -0.24, 0.0, 0.72, 0.118);
-                    let d_arm_r = sd_capsule(nx, ny, 0.32, -0.24, 0.0, 0.72, 0.118);
-                    let d_v = smin(d_arm_l, d_arm_r, 0.045);
-                    let d_mark = smax(d_box, -d_v, 0.055);
+                    // Chữ V trắng đậm bo tròn 2 đầu trên và mở thoáng xuống mép dưới
+                    let d_arm_l = sd_capsule(nx, ny, -0.56, -0.34, 0.0, 1.02, 0.175);
+                    let d_arm_r = sd_capsule(nx, ny, 0.56, -0.34, 0.0, 1.02, 0.175);
+                    let d_v = smin(d_arm_l, d_arm_r, 0.06);
+                    let d_red = smax(d_outer, -d_v, 0.065);
 
-                    let (r, g, b) = if d_mark <= 0.0 {
+                    let (r, g, b) = if d_red <= 0.0 {
                         (142.0_f32, 0.0_f32, 0.0_f32)
-                    } else if d_tile > -0.032 {
-                        (226.0_f32, 226.0_f32, 230.0_f32)
                     } else {
                         (255.0_f32, 255.0_f32, 255.0_f32)
                     };
@@ -91,19 +87,20 @@ pub fn render_brand_logo_bgra(size: u32) -> Vec<u8> {
     pixels
 }
 
-/// Cắt sát khung mực của glyph trắng trên nền đen, căn giữa quang học (lấp ~86% chiều cao)
-/// rồi lấy mẫu diện tích 4x4 sang buffer BGRA premultiplied theo màu `(r, g, b)` trên nền trong suốt 100%.
+/// Cắt sát khung mực của glyph trắng trên nền đen, tùy chọn tạo viền tròn sắc nét quanh nét chữ,
+/// rồi lấy mẫu 4x4 sang buffer BGRA premultiplied với màu trong `fill_rgb` và màu viền `border_rgb`.
 pub fn rasterize_cropped_glyph_to_bgra(
     hi_bgra: &[u8],
     hi_size: u32,
     out_size: u32,
-    rgb: (u8, u8, u8),
+    fill_rgb: [u8; 3],
+    border_rgb: Option<[u8; 3]>,
 ) -> Vec<u8> {
     let hs = hi_size as usize;
     let os = out_size as usize;
     let mut out = vec![0u8; os * os * 4];
 
-    // 1. Tìm bounding-box thực tế của nét chữ (bỏ khoảng trắng thừa của font metric)
+    // 1. Tìm bounding-box thực tế của nét chữ
     let mut min_x = hs;
     let mut min_y = hs;
     let mut max_x = 0usize;
@@ -126,23 +123,72 @@ pub fn rasterize_cropped_glyph_to_bgra(
         return out;
     }
 
-    let bw = (max_x - min_x + 1) as f32;
-    let bh = (max_y - min_y + 1) as f32;
-    let target_h = (os as f32) * 0.86;
-    let target_w_max = (os as f32) * 0.84;
+    // 2. Nếu có màu viền -> tạo mask giãn hình tròn bán kính `rad` ở độ phân giải cao (128x128)
+    let has_border = border_rgb.is_some();
+    let rad: i32 = if has_border { 7 } else { 0 };
+    let border_mask = if has_border {
+        let mut mask = vec![0u8; hs * hs];
+        let mut offsets = Vec::new();
+        for dy in -rad..=rad {
+            for dx in -rad..=rad {
+                if dx * dx + dy * dy <= rad * rad + 2 {
+                    offsets.push((dx, dy));
+                }
+            }
+        }
+        let y_lo = min_y.saturating_sub(rad as usize);
+        let y_hi = (max_y + rad as usize).min(hs - 1);
+        let x_lo = min_x.saturating_sub(rad as usize);
+        let x_hi = (max_x + rad as usize).min(hs - 1);
+        for y in y_lo..=y_hi {
+            for x in x_lo..=x_hi {
+                let mut best = 0u8;
+                for &(dx, dy) in &offsets {
+                    let sx = x as i32 + dx;
+                    let sy = y as i32 + dy;
+                    if sx >= 0 && sy >= 0 && sx < hs as i32 && sy < hs as i32 {
+                        let v = hi_bgra[(sy as usize * hs + sx as usize) * 4 + 2];
+                        if v > best {
+                            best = v;
+                            if best == 255 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                mask[y * hs + x] = best;
+            }
+        }
+        Some(mask)
+    } else {
+        None
+    };
+
+    let pad = rad as usize;
+    let crop_x0 = min_x.saturating_sub(pad);
+    let crop_y0 = min_y.saturating_sub(pad);
+    let crop_x1 = (max_x + pad).min(hs - 1);
+    let crop_y1 = (max_y + pad).min(hs - 1);
+
+    let bw = (crop_x1 - crop_x0 + 1) as f32;
+    let bh = (crop_y1 - crop_y0 + 1) as f32;
+    let target_h = (os as f32) * if has_border { 0.90 } else { 0.86 };
+    let target_w_max = (os as f32) * if has_border { 0.88 } else { 0.84 };
     let scale = (target_h / bh).min(target_w_max / bw);
     let draw_w = bw * scale;
     let draw_h = bh * scale;
     let off_x = ((os as f32) - draw_w) * 0.5;
     let off_y = ((os as f32) - draw_h) * 0.5;
 
-    let (cr, cg, cb) = (rgb.0 as f32, rgb.1 as f32, rgb.2 as f32);
+    let (fr, fg, fb) = (fill_rgb[0] as f32, fill_rgb[1] as f32, fill_rgb[2] as f32);
+    let (br, bg, bb) = border_rgb
+        .map(|c| (c[0] as f32, c[1] as f32, c[2] as f32))
+        .unwrap_or((0.0, 0.0, 0.0));
 
-    // 2. Lấy mẫu 4x4 subpixel song tuyến vào lưới đích -> chữ to cân đối, viền mượt sắc nét
     const SUB: usize = 4;
     const INV_SUB2: f32 = 1.0 / ((SUB * SUB) as f32);
 
-    let sample_bilinear = |sx: f32, sy: f32| -> f32 {
+    let sample_fill = |sx: f32, sy: f32| -> f32 {
         if sx < 0.0 || sy < 0.0 || sx >= (hs - 1) as f32 || sy >= (hs - 1) as f32 {
             return 0.0;
         }
@@ -156,32 +202,68 @@ pub fn rasterize_cropped_glyph_to_bgra(
         top * (1.0 - fy) + bot * fy
     };
 
+    let sample_border = |mask: &[u8], sx: f32, sy: f32| -> f32 {
+        if sx < 0.0 || sy < 0.0 || sx >= (hs - 1) as f32 || sy >= (hs - 1) as f32 {
+            return 0.0;
+        }
+        let x0 = sx.floor() as usize;
+        let y0 = sy.floor() as usize;
+        let fx = sx - x0 as f32;
+        let fy = sy - y0 as f32;
+        let g = |x: usize, y: usize| mask[y * hs + x] as f32 / 255.0;
+        let top = g(x0, y0) * (1.0 - fx) + g(x0 + 1, y0) * fx;
+        let bot = g(x0, y0 + 1) * (1.0 - fx) + g(x0 + 1, y0 + 1) * fx;
+        top * (1.0 - fy) + bot * fy
+    };
+
     for py in 0..os {
         for px in 0..os {
-            let mut acc = 0.0f32;
+            let mut acc_f = 0.0_f32;
+            let mut acc_b = 0.0_f32;
             for sy in 0..SUB {
                 let dy = py as f32 + (sy as f32 + 0.5) / SUB as f32;
-                let src_y = min_y as f32 + (dy - off_y) / scale;
-                if src_y < (min_y as f32 - 0.5) || src_y > (max_y as f32 + 0.5) {
+                let src_y = crop_y0 as f32 + (dy - off_y) / scale;
+                if src_y < (crop_y0 as f32 - 0.5) || src_y > (crop_y1 as f32 + 0.5) {
                     continue;
                 }
                 for sx in 0..SUB {
                     let dx = px as f32 + (sx as f32 + 0.5) / SUB as f32;
-                    let src_x = min_x as f32 + (dx - off_x) / scale;
-                    if src_x < (min_x as f32 - 0.5) || src_x > (max_x as f32 + 0.5) {
+                    let src_x = crop_x0 as f32 + (dx - off_x) / scale;
+                    if src_x < (crop_x0 as f32 - 0.5) || src_x > (crop_x1 as f32 + 0.5) {
                         continue;
                     }
-                    acc += sample_bilinear(src_x, src_y);
+                    acc_f += sample_fill(src_x, src_y);
+                    if let Some(ref mask) = border_mask {
+                        acc_b += sample_border(mask, src_x, src_y);
+                    }
                 }
             }
-            let cov = (acc * INV_SUB2).clamp(0.0, 1.0);
-            if cov > 0.004 {
-                // Nhấn gamma 0.84 để nét chữ nổi bật, sắc nét ở kích thước khay 16-24px
-                let alpha = cov.powf(0.84).clamp(0.0, 1.0);
+
+            let af = (acc_f * INV_SUB2).clamp(0.0, 1.0);
+            let ab = (acc_b * INV_SUB2).clamp(0.0, 1.0);
+
+            if has_border {
+                let alpha_b = if ab > 0.004 { ab.powf(0.84).clamp(0.0, 1.0) } else { 0.0 };
+                let alpha_f = if af > 0.004 { af.powf(0.86).clamp(0.0, 1.0) } else { 0.0 };
+                // Hòa trộn premultiplied: chữ (fill) nằm trên lớp viền (border) trên nền trong suốt
+                let inv_f = 1.0 - alpha_f;
+                let out_a = (alpha_f + alpha_b * inv_f).clamp(0.0, 1.0);
+                if out_a > 0.004 {
+                    let out_r = fr * alpha_f + br * alpha_b * inv_f;
+                    let out_g = fg * alpha_f + bg * alpha_b * inv_f;
+                    let out_b = fb * alpha_f + bb * alpha_b * inv_f;
+                    let idx = (py * os + px) * 4;
+                    out[idx] = out_b.round().clamp(0.0, 255.0) as u8;
+                    out[idx + 1] = out_g.round().clamp(0.0, 255.0) as u8;
+                    out[idx + 2] = out_r.round().clamp(0.0, 255.0) as u8;
+                    out[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            } else if af > 0.004 {
+                let alpha = af.powf(0.84).clamp(0.0, 1.0);
                 let idx = (py * os + px) * 4;
-                out[idx] = (cb * alpha).round().clamp(0.0, 255.0) as u8;
-                out[idx + 1] = (cg * alpha).round().clamp(0.0, 255.0) as u8;
-                out[idx + 2] = (cr * alpha).round().clamp(0.0, 255.0) as u8;
+                out[idx] = (fb * alpha).round().clamp(0.0, 255.0) as u8;
+                out[idx + 1] = (fg * alpha).round().clamp(0.0, 255.0) as u8;
+                out[idx + 2] = (fr * alpha).round().clamp(0.0, 255.0) as u8;
                 out[idx + 3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
@@ -190,17 +272,22 @@ pub fn rasterize_cropped_glyph_to_bgra(
     out
 }
 
-/// Tạo `HICON` khay hệ thống nền trong suốt hoàn toàn, chữ `V` / `E` sắc nét theo `TrayIconColor`.
+/// Render buffer BGRA premultiplied cho biểu tượng khay hệ thống (`V` / `E`) có màu trong & màu viền tùy chỉnh
+/// (dùng chung cho cả `create_tray_icon` và ô xem trước trực tiếp trong UI).
 #[cfg(windows)]
-pub unsafe fn create_tray_icon(vietnamese: bool, color: TrayIconColor) -> HICON {
-    let size = GetSystemMetrics(SM_CXSMICON).max(16) as u32;
+pub unsafe fn render_tray_icon_bgra(
+    vietnamese: bool,
+    size: u32,
+    fill_rgb: [u8; 3],
+    border_rgb: Option<[u8; 3]>,
+) -> Vec<u8> {
     let hi_size: u32 = 128;
     let hi_i = hi_size as i32;
 
     let mut bmi: BITMAPINFO = zeroed();
     bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
     bmi.bmiHeader.biWidth = hi_i;
-    bmi.bmiHeader.biHeight = -hi_i; // Top-down
+    bmi.bmiHeader.biHeight = -hi_i;
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -232,7 +319,7 @@ pub unsafe fn create_tray_icon(vietnamese: bool, color: TrayIconColor) -> HICON 
         DeleteObject(black_brush as _);
 
         let font_fam = to_wide("Segoe UI");
-        let font_h = -108;
+        let font_h = -104;
         let font = CreateFontW(
             font_h,
             0,
@@ -272,17 +359,30 @@ pub unsafe fn create_tray_icon(vietnamese: bool, color: TrayIconColor) -> HICON 
             bits_ptr as *const u8,
             (hi_size * hi_size * 4) as usize,
         );
-        final_pixels = rasterize_cropped_glyph_to_bgra(hi_slice, hi_size, size, color.rgb());
+        final_pixels = rasterize_cropped_glyph_to_bgra(hi_slice, hi_size, size, fill_rgb, border_rgb);
         DeleteObject(hbm_hi as _);
     }
 
+    final_pixels
+}
+
+/// Tạo `HICON` khay hệ thống nền trong suốt hoàn toàn, chữ `V` / `E` sắc nét với màu trong & màu viền tùy chỉnh.
+#[cfg(windows)]
+pub unsafe fn create_tray_icon(
+    vietnamese: bool,
+    fill_rgb: [u8; 3],
+    border_rgb: Option<[u8; 3]>,
+) -> HICON {
+    let size = GetSystemMetrics(SM_CXSMICON).max(16) as u32;
+    let final_pixels = render_tray_icon_bgra(vietnamese, size, fill_rgb, border_rgb);
     hicon_from_bgra(&final_pixels, size)
 }
 
-fn sd_rounded_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
-    let qx = px.abs() - bx + r;
-    let qy = py.abs() - by + r;
-    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+fn sd_squircle(px: f32, py: f32, radius: f32, power: f32) -> f32 {
+    let ax = px.abs();
+    let ay = py.abs();
+    let norm = (ax.powf(power) + ay.powf(power)).powf(1.0 / power);
+    norm - radius
 }
 
 fn sd_capsule(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> f32 {

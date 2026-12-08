@@ -1,13 +1,13 @@
 #![cfg(windows)]
 
-use crate::config::{InputMethod, TrayIconColor};
+use crate::config::{rgb_to_colorref, InputMethod};
 use crate::icon::create_tray_icon;
 use crate::platform::{get_foreground_exe_name, to_wide};
 use crate::state::{SharedState, WM_APP_OPEN_SETTINGS, WM_APP_QUIT, WM_APP_TRAY_UPDATE};
 use crate::ui;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -34,21 +34,30 @@ const MENU_QUIT: usize = 1201;
 static TRAY_STATE: OnceLock<Arc<SharedState>> = OnceLock::new();
 static ICON_V_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static ICON_E_HANDLE: AtomicIsize = AtomicIsize::new(0);
-static CACHED_TRAY_COLOR: AtomicU32 = AtomicU32::new(u32::MAX);
+static CACHED_TRAY_STYLE: AtomicU64 = AtomicU64::new(u64::MAX);
 
-unsafe fn ensure_tray_icons_for_color(color: TrayIconColor) {
-    let desired = color.colorref();
-    if CACHED_TRAY_COLOR.load(Ordering::SeqCst) == desired
+fn pack_tray_style(fill: [u8; 3], border: Option<[u8; 3]>) -> u64 {
+    let f = rgb_to_colorref(fill) as u64;
+    let b = match border {
+        Some(rgb) => (1u64 << 32) | ((rgb_to_colorref(rgb) as u64) << 33),
+        None => 0,
+    };
+    f | b
+}
+
+unsafe fn ensure_tray_icons_for_style(fill: [u8; 3], border: Option<[u8; 3]>) {
+    let desired = pack_tray_style(fill, border);
+    if CACHED_TRAY_STYLE.load(Ordering::SeqCst) == desired
         && ICON_V_HANDLE.load(Ordering::SeqCst) != 0
         && ICON_E_HANDLE.load(Ordering::SeqCst) != 0
     {
         return;
     }
-    let new_v = create_tray_icon(true, color);
-    let new_e = create_tray_icon(false, color);
+    let new_v = create_tray_icon(true, fill, border);
+    let new_e = create_tray_icon(false, fill, border);
     let old_v = ICON_V_HANDLE.swap(new_v as isize, Ordering::SeqCst) as HICON;
     let old_e = ICON_E_HANDLE.swap(new_e as isize, Ordering::SeqCst) as HICON;
-    CACHED_TRAY_COLOR.store(desired, Ordering::SeqCst);
+    CACHED_TRAY_STYLE.store(desired, Ordering::SeqCst);
     if !old_v.is_null() {
         DestroyIcon(old_v);
     }
@@ -100,8 +109,11 @@ pub fn run_tray_and_ui_loop(state: Arc<SharedState>, open_settings_on_start: boo
 
         state.tray_hwnd.store(hwnd as isize, Ordering::SeqCst);
 
-        let initial_color = state.config.read().tray_icon_color;
-        ensure_tray_icons_for_color(initial_color);
+        let (initial_fill, initial_border) = {
+            let cfg = state.config.read();
+            (cfg.effective_tray_fill(), cfg.effective_tray_border())
+        };
+        ensure_tray_icons_for_style(initial_fill, initial_border);
 
         let nid = build_notify_data(hwnd, &state);
         Shell_NotifyIconW(NIM_ADD, &nid);
@@ -184,8 +196,11 @@ unsafe extern "system" fn tray_wnd_proc(
     match msg {
         WM_APP_TRAY_UPDATE => {
             if let Some(state) = TRAY_STATE.get() {
-                let color = state.config.read().tray_icon_color;
-                ensure_tray_icons_for_color(color);
+                let (fill, border) = {
+                    let cfg = state.config.read();
+                    (cfg.effective_tray_fill(), cfg.effective_tray_border())
+                };
+                ensure_tray_icons_for_style(fill, border);
                 let nid = build_notify_data(hwnd, state);
                 Shell_NotifyIconW(NIM_MODIFY, &nid);
             }

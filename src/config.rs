@@ -110,7 +110,40 @@ impl Default for ThemeMode {
     }
 }
 
-/// Màu chữ biểu tượng khay hệ thống (`V` / `E` nền trong suốt).
+/// Bộ màu gợi ý mở rộng (12 màu) cho màu trong & màu viền biểu tượng khay hệ thống.
+pub const TRAY_COLOR_PRESETS: &[(&str, [u8; 3])] = &[
+    ("Trắng", [255, 255, 255]),
+    ("Đen", [20, 20, 24]),
+    ("Bạc", [203, 213, 225]),
+    ("Đỏ", [239, 68, 68]),
+    ("Đỏ thẫm", [142, 0, 0]),
+    ("Cam", [249, 115, 22]),
+    ("Vàng", [234, 179, 8]),
+    ("Xanh lá", [34, 197, 94]),
+    ("Ngọc", [20, 184, 166]),
+    ("Xanh lơ", [6, 182, 212]),
+    ("Xanh dương", [59, 130, 246]),
+    ("Tím", [168, 85, 247]),
+    ("Hồng", [236, 72, 153]),
+];
+
+pub fn rgb_to_colorref(rgb: [u8; 3]) -> u32 {
+    ((rgb[2] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[0] as u32)
+}
+
+pub fn colorref_to_rgb(c: u32) -> [u8; 3] {
+    [(c & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, ((c >> 16) & 0xFF) as u8]
+}
+
+pub fn rgb_label(rgb: [u8; 3]) -> String {
+    if let Some((name, _)) = TRAY_COLOR_PRESETS.iter().find(|(_, p)| *p == rgb) {
+        (*name).to_string()
+    } else {
+        format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+    }
+}
+
+/// Màu chữ biểu tượng khay hệ thống (`V` / `E` nền trong suốt — giữ để tương thích cấu hình cũ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrayIconColor {
     White,
@@ -381,9 +414,15 @@ pub struct AppConfig {
     /// Chủ đề giao diện: Theo hệ thống, Sáng hoặc Tối.
     #[serde(default)]
     pub theme_mode: ThemeMode,
-    /// Màu chữ V / E trên biểu tượng khay hệ thống (nền trong suốt).
+    /// Màu chữ V / E trên biểu tượng khay hệ thống (tương thích bản cũ).
     #[serde(default)]
     pub tray_icon_color: TrayIconColor,
+    /// Màu trong (màu chữ V / E) tùy chỉnh đầy đủ RGB `[R, G, B]` trên khay hệ thống.
+    #[serde(default)]
+    pub tray_fill_rgb: Option<[u8; 3]>,
+    /// Màu viền chữ V / E tùy chỉnh đầy đủ RGB `[R, G, B]` trên khay hệ thống (`None` = không viền).
+    #[serde(default)]
+    pub tray_border_rgb: Option<[u8; 3]>,
     /// Mở ẩn xuống khay hệ thống khi khởi động.
     #[serde(default)]
     pub start_minimized: bool,
@@ -418,6 +457,8 @@ impl Default for AppConfig {
             hotkey: CustomHotkey::ctrl_shift(),
             theme_mode: ThemeMode::System,
             tray_icon_color: TrayIconColor::White,
+            tray_fill_rgb: None,
+            tray_border_rgb: None,
             start_minimized: false,
             run_with_windows: false,
             app_language_map: BTreeMap::new(),
@@ -453,6 +494,17 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn effective_tray_fill(&self) -> [u8; 3] {
+        self.tray_fill_rgb.unwrap_or_else(|| {
+            let (r, g, b) = self.tray_icon_color.rgb();
+            [r, g, b]
+        })
+    }
+
+    pub fn effective_tray_border(&self) -> Option<[u8; 3]> {
+        self.tray_border_rgb
+    }
+
     /// Đường dẫn tệp cấu hình dạng Portable: đặt `config.json` ngay cạnh `MKey.exe`.
     /// Chỉ dự phòng sang `%APPDATA%` nếu thư mục chứa `.exe` không có quyền ghi.
     pub fn config_path() -> Option<PathBuf> {

@@ -465,18 +465,16 @@ fn custom_hotkey_validation_and_labels() {
 
 #[test]
 fn separate_brand_keycap_and_transparent_white_tray_icons() {
-    use mkey::config::TrayIconColor;
     use mkey::icon::{rasterize_cropped_glyph_to_bgra, render_brand_logo_bgra};
 
-    // 1. Logo thiết kế riêng: đỏ thẫm (#8E0000) khắc âm chữ V trên nền trắng bo góc, góc ngoài trong suốt
+    // 1. Logo mới: squircle đỏ thẫm (#8E0000) full-bleed khắc âm chữ V trắng, 4 góc ngoài trong suốt
     let brand = render_brand_logo_bgra(64);
     assert_eq!(brand.len(), 64 * 64 * 4);
     assert_eq!(brand[3], 0);
-    // Phải có vùng đỏ thẫm đặc trưng (R ~ 142, G = 0, B = 0) và vùng trắng tinh của chữ V/nền
     assert!(brand.chunks_exact(4).any(|px| px[2] > 120 && px[1] < 20 && px[0] < 20 && px[3] == 255));
     assert!(brand.chunks_exact(4).any(|px| px[2] == 255 && px[1] == 255 && px[0] == 255 && px[3] == 255));
 
-    // 2. Rasterize cắt khung quang học glyph 128x128 -> nền trong suốt 100%, hỗ trợ màu tùy chọn
+    // 2. Rasterize cắt khung quang học glyph 128x128 -> nền trong suốt 100%, hỗ trợ cả màu trong & màu viền
     let hi_size = 128u32;
     let out_size = 16u32;
     let mut hi_bgra = vec![0u8; (hi_size * hi_size * 4) as usize];
@@ -490,9 +488,9 @@ fn separate_brand_keycap_and_transparent_white_tray_icons() {
         }
     }
 
-    // Màu trắng mặc định: premultiplied B == G == R == A, góc ngoài trong suốt 100%
+    // Không viền, màu trong trắng: premultiplied B == G == R == A, góc ngoài trong suốt 100%
     let tray_white =
-        rasterize_cropped_glyph_to_bgra(&hi_bgra, hi_size, out_size, TrayIconColor::White.rgb());
+        rasterize_cropped_glyph_to_bgra(&hi_bgra, hi_size, out_size, [255, 255, 255], None);
     assert_eq!(tray_white.len(), (out_size * out_size * 4) as usize);
     assert_eq!(tray_white[3], 0);
     for px in tray_white.chunks_exact(4) {
@@ -503,14 +501,21 @@ fn separate_brand_keycap_and_transparent_white_tray_icons() {
     let center = ((8 * out_size + 8) * 4) as usize;
     assert_eq!(tray_white[center + 3], 255);
 
-    // Màu đỏ tùy chỉnh: góc vẫn trong suốt, tâm chữ mang đúng sắc đỏ (R > G và R > B)
-    let tray_red =
-        rasterize_cropped_glyph_to_bgra(&hi_bgra, hi_size, out_size, TrayIconColor::Red.rgb());
-    assert_eq!(tray_red[3], 0);
-    assert!(tray_red[center + 2] > 220);
-    assert!(tray_red[center + 2] > tray_red[center + 1] * 2);
-    assert!(tray_red[center + 2] > tray_red[center] * 2);
-    assert_eq!(tray_red[center + 3], 255);
+    // Có viền xanh dương + màu trong đỏ: góc ngoài vẫn trong suốt, tâm chữ đỏ và rìa chữ mang sắc xanh dương
+    let tray_outlined = rasterize_cropped_glyph_to_bgra(
+        &hi_bgra,
+        hi_size,
+        out_size,
+        [239, 68, 68],
+        Some([59, 130, 246]),
+    );
+    assert_eq!(tray_outlined[3], 0);
+    assert!(tray_outlined[center + 2] > 220);
+    assert!(tray_outlined[center + 2] > tray_outlined[center] * 2);
+    // Phải có pixel viền xanh dương (B > R) bao quanh nét chữ
+    assert!(tray_outlined
+        .chunks_exact(4)
+        .any(|px| px[3] > 120 && px[0] > px[2] + 60));
 }
 
 #[test]
