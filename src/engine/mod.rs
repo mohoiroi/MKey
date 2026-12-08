@@ -3,6 +3,7 @@ pub mod macro_engine;
 pub mod rules;
 pub mod smart_switch;
 pub mod syllable;
+pub mod tools;
 
 use crate::config::{AppConfig, InputMethod};
 use crate::engine::char_table::{is_vowel, Tone};

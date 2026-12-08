@@ -35,8 +35,10 @@
 - **Âm thanh chuyển ngôn ngữ**: Âm bấm phím xúc giác nhẹ (*tíc / tốc*, phát qua WinMM 44.1 kHz Stereo), **chỉ phát khi chuyển bằng phím tắt**.
 - **Tự viết hoa đầu câu**: Tự động viết hoa sau dấu kết câu và khi xuống dòng.
 - **Sửa lỗi gợi ý trình duyệt & Chromium**: Khắc phục lỗi tự điền trên thanh địa chỉ trình duyệt, Excel và các trình duyệt nhân Chromium (Chrome, Edge, Brave, Cốc Cốc).
-- **Gõ tắt (Macro)**: Tự động thay thế theo chữ hoa/thường (`dc→được`, `Dc→Được`, `DC→ĐƯỢC`), tùy chọn dùng cả khi gõ tiếng Anh.
-- **Xuất / Nhập cấu hình & Tự động cập nhật**: Sao lưu và khôi phục thiết lập qua tệp `.json`; tự động kiểm tra và cập nhật 1 chạm từ GitHub Releases (có thể bật/tắt trong *Tiện ích*).
+- **Gõ tắt (Macro) & Nhập `.txt` UniKey/EVKey**: Tự động thay thế theo chữ hoa/thường (`dc→được`, `Dc→Được`, `DC→ĐƯỢC`), tùy chọn dùng cả khi gõ tiếng Anh, hỗ trợ nhập nhanh danh sách gõ tắt từ tệp `.txt` của UniKey/EVKey.
+- **Công cụ Clipboard nhanh (Khay hệ thống)**: Bấm chuột phải vào biểu tượng khay → *Công cụ Clipboard* để bỏ dấu tiếng Việt, đổi CHỮ HOA / chữ thường / Viết Hoa Đầu Từ, hoặc chuyển mã TCVN3 (ABC) & VNI-Windows → Unicode.
+- **Chạy với quyền Quản trị viên (Admin)**: Hỗ trợ gõ tiếng Việt trong Task Manager, Terminal Admin; tự tạo tác vụ Task Scheduler khi khởi động cùng Windows để không hiện UAC.
+- **Xuất / Nhập cấu hình & Tự động cập nhật**: Sao lưu và khôi phục thiết lập qua tệp `.json`; tự động kiểm tra bản mới từ GitHub Releases (có chấm đỏ báo trên tab *Tiện ích*, thông báo khay và cập nhật 1 chạm).
 
 ### Giao diện & Tài nguyên
 - **Win32 GDI / DWM gốc**: Giao diện sạch gọn, hỗ trợ DPI cao (100%–200%), chủ đề **Hệ thống / Sáng / Tối**, bộ chuyển `[ Anh | Việt ]` trượt mượt theo thời gian thực.
@@ -60,16 +62,16 @@ cargo build --release
 ## Cấu trúc dự án
 
 ```text
-├── build.rs                # Sinh biểu tượng MKey.ico (16→256px) & thông tin PE
+├── build.rs                # Sinh biểu tượng MKey.ico (16→128px) & thông tin PE
 ├── src/
-│   ├── engine/             # Lõi xử lý dấu, kiểm tra chính tả, gõ tắt, Smart Switch
-│   ├── platform/           # Keyboard/Mouse/WinEvent Hook, SendInput, WinMM Audio, Dialogs
+│   ├── engine/             # Lõi xử lý dấu, chính tả, gõ tắt, Smart Switch, công cụ Clipboard/.txt
+│   ├── platform/           # Hook, SendInput, WinMM Audio, Clipboard, Admin UAC, Updater
 │   ├── config.rs           # Cấu hình Portable (config.json cạnh MKey.exe)
-│   ├── icon.rs             # Render logo & Tray Icon (màu trong + màu viền)
+│   ├── icon.rs             # Render logo & Tray Icon (màu chữ + màu viền)
 │   ├── state.rs            # Trạng thái dùng chung giữa Hook và UI
-│   ├── tray.rs             # Vòng lặp khay hệ thống Windows
+│   ├── tray.rs             # Khay hệ thống Windows + menu Công cụ Clipboard + thông báo
 │   └── ui.rs               # Giao diện Win32 GDI/DWM
-└── tests/engine_tests.rs   # 20 bài kiểm thử tự động cho lõi bộ gõ, updater & cấu hình
+└── tests/engine_tests.rs   # 22 bài kiểm thử tự động cho lõi bộ gõ, công cụ & cấu hình
 ```
 
 ---

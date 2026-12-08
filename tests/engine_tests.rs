@@ -647,3 +647,62 @@ fn updater_semver_and_github_release_parser() {
     assert_eq!(info.version, "v0.2.0");
     assert!(info.zip_url.unwrap().ends_with(".zip"));
 }
+
+#[test]
+fn unikey_evkey_macro_txt_importer() {
+    use mkey::engine::tools::{decode_text_bytes, parse_unikey_macro_txt};
+
+    let sample = ";DO NOT DELETE THIS LINE*** version=1 ***\r\n\
+                  # comment\r\n\
+                  dc:được\r\n\
+                  hn:Hà Nội: Việt Nam\r\n\
+                  \r\n\
+                  ko:không\r\n";
+
+    // Kiểm tra đọc UTF-16LE BOM (định dạng mặc định của UniKey)
+    let mut utf16le = vec![0xFFu8, 0xFE];
+    for u in sample.encode_utf16() {
+        utf16le.extend_from_slice(&u.to_le_bytes());
+    }
+    let decoded = decode_text_bytes(&utf16le);
+    let entries = parse_unikey_macro_txt(&decoded);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].shortcut, "dc");
+    assert_eq!(entries[0].replacement, "được");
+    assert_eq!(entries[1].shortcut, "hn");
+    assert_eq!(entries[1].replacement, "Hà Nội: Việt Nam");
+    assert_eq!(entries[2].shortcut, "ko");
+    assert_eq!(entries[2].replacement, "không");
+}
+
+#[test]
+fn clipboard_text_tools_and_charset_conversion() {
+    use mkey::engine::tools::{apply_clipboard_action, ClipboardAction};
+
+    assert_eq!(
+        apply_clipboard_action(ClipboardAction::RemoveDiacritics, "Tiếng Việt Đẹp Lắm!"),
+        "Tieng Viet Dep Lam!"
+    );
+    assert_eq!(
+        apply_clipboard_action(ClipboardAction::ToUpper, "tiếng việt"),
+        "TIẾNG VIỆT"
+    );
+    assert_eq!(
+        apply_clipboard_action(ClipboardAction::ToLower, "ĐẸP LẮM"),
+        "đẹp lắm"
+    );
+    assert_eq!(
+        apply_clipboard_action(ClipboardAction::ToTitleCase, "bộ gõ tiếng việt mkey"),
+        "Bộ Gõ Tiếng Việt Mkey"
+    );
+    // TCVN3 (ABC): "TiÕng ViÖt ®Ñp" -> "Tiếng Việt đẹp"
+    assert_eq!(
+        apply_clipboard_action(ClipboardAction::Tcvn3ToUnicode, "Ti\u{00D5}ng Vi\u{00D6}t \u{00AE}\u{00D1}p"),
+        "Tiếng Việt đẹp"
+    );
+    // VNI-Windows: "Tieáng Vieät ñeïp" -> "Tiếng Việt đẹp"
+    assert_eq!(
+        apply_clipboard_action(ClipboardAction::VniToUnicode, "Tieáng Vieät ñeïp"),
+        "Tiếng Việt đẹp"
+    );
+}

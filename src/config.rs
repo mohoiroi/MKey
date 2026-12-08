@@ -429,6 +429,9 @@ pub struct AppConfig {
     /// Tự động khởi động cùng Windows.
     #[serde(default)]
     pub run_with_windows: bool,
+    /// Chạy với quyền Quản trị viên (Admin) để gõ được trong ứng dụng nâng quyền.
+    #[serde(default)]
+    pub run_as_admin: bool,
     /// Tự động kiểm tra bản cập nhật mới từ GitHub khi khởi động.
     #[serde(default = "default_true")]
     pub auto_update: bool,
@@ -464,6 +467,7 @@ impl Default for AppConfig {
             tray_border_rgb: None,
             start_minimized: false,
             run_with_windows: false,
+            run_as_admin: false,
             auto_update: true,
             app_language_map: BTreeMap::new(),
             macros: vec![

@@ -12,6 +12,7 @@ pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 102;
 pub const WM_APP_UI_REFRESH: u32 = 0x8000 + 103;
 pub const WM_APP_QUIT: u32 = 0x8000 + 104;
 pub const WM_APP_HOTKEY_REC_KEY: u32 = 0x8000 + 105;
+pub const WM_APP_TRAY_NOTIFY_UPDATE: u32 = 0x8000 + 106;
 
 /// Trạng thái dùng chung tối giản giữa 2 luồng: Keyboard/WinEvent Hook và luồng chính (Tray + Settings UI).
 pub struct SharedState {
@@ -25,6 +26,7 @@ pub struct SharedState {
     pub hook_active: AtomicBool,
     pub recording_hotkey: AtomicBool,
     pub recording_hotkey_combo: AtomicBool,
+    pub update_notified: AtomicBool,
     pub quit_requested: AtomicBool,
 }
 
@@ -43,6 +45,7 @@ impl SharedState {
             hook_active: AtomicBool::new(false),
             recording_hotkey: AtomicBool::new(false),
             recording_hotkey_combo: AtomicBool::new(false),
+            update_notified: AtomicBool::new(false),
             quit_requested: AtomicBool::new(false),
         })
     }
@@ -60,21 +63,42 @@ impl SharedState {
     }
 
     pub fn set_update_status(&self, status: UpdateStatus) {
+        let should_notify = matches!(status, UpdateStatus::Available { .. })
+            && !self.update_notified.swap(true, Ordering::SeqCst);
         *self.update_status.write() = status;
         self.notify_ui_refresh();
+        if should_notify {
+            #[cfg(windows)]
+            {
+                let hwnd = self.tray_hwnd.load(Ordering::SeqCst);
+                if hwnd != 0 {
+                    unsafe {
+                        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            hwnd as windows_sys::Win32::Foundation::HWND,
+                            WM_APP_TRAY_NOTIFY_UPDATE,
+                            0,
+                            0,
+                        );
+                    }
+                }
+            }
+        }
     }
 
-    /// Cập nhật toàn bộ cấu hình, đồng bộ engine, registry startup (nếu đổi), lưu đĩa & làm mới Tray/UI.
+    /// Cập nhật toàn bộ cấu hình, đồng bộ engine, registry/task startup (nếu đổi), lưu đĩa & làm mới Tray/UI.
     pub fn apply_config(&self, mut new_cfg: AppConfig) {
-        let prev_startup = self.config.read().run_with_windows;
+        let (prev_startup, prev_admin) = {
+            let cur = self.config.read();
+            (cur.run_with_windows, cur.run_as_admin)
+        };
         new_cfg.app_language_map = self.smart_switch.lock().snapshot();
 
         #[cfg(windows)]
-        if new_cfg.run_with_windows != prev_startup {
-            let _ = crate::platform::set_run_on_startup(new_cfg.run_with_windows);
+        if new_cfg.run_with_windows != prev_startup || new_cfg.run_as_admin != prev_admin {
+            let _ = crate::platform::set_run_on_startup(new_cfg.run_with_windows, new_cfg.run_as_admin);
         }
         #[cfg(not(windows))]
-        let _ = prev_startup;
+        let _ = (prev_startup, prev_admin);
 
         *self.config.write() = new_cfg.clone();
         self.engine.lock().update_config(new_cfg.clone());
@@ -85,15 +109,18 @@ impl SharedState {
 
     /// Nhập toàn bộ cấu hình từ tệp sao lưu `.json`, đồng bộ lại cả bản đồ Smart Switch & lưu `config.json`.
     pub fn import_config(&self, new_cfg: AppConfig) {
-        let prev_startup = self.config.read().run_with_windows;
+        let (prev_startup, prev_admin) = {
+            let cur = self.config.read();
+            (cur.run_with_windows, cur.run_as_admin)
+        };
         *self.smart_switch.lock() = SmartSwitchManager::new(new_cfg.app_language_map.clone());
 
         #[cfg(windows)]
-        if new_cfg.run_with_windows != prev_startup {
-            let _ = crate::platform::set_run_on_startup(new_cfg.run_with_windows);
+        if new_cfg.run_with_windows != prev_startup || new_cfg.run_as_admin != prev_admin {
+            let _ = crate::platform::set_run_on_startup(new_cfg.run_with_windows, new_cfg.run_as_admin);
         }
         #[cfg(not(windows))]
-        let _ = prev_startup;
+        let _ = (prev_startup, prev_admin);
 
         *self.config.write() = new_cfg.clone();
         self.engine.lock().update_config(new_cfg.clone());

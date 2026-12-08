@@ -14,12 +14,24 @@ fn main() {
         }
 
         // Chống chạy trùng nhiều tiến trình MKey
-        let _instance_guard = match mkey::platform::SingleInstanceGuard::acquire() {
+        let mut _instance_guard = match mkey::platform::SingleInstanceGuard::acquire() {
             Some(guard) => guard,
             None => return,
         };
 
         let config = AppConfig::load();
+
+        // Nếu người dùng bật "Chạy với quyền quản trị" mà tiến trình hiện tại chưa nâng quyền -> tự khởi chạy lại bằng UAC
+        if config.run_as_admin && !mkey::platform::is_running_as_admin() {
+            drop(_instance_guard);
+            if mkey::platform::relaunch_as_admin() {
+                return;
+            }
+            _instance_guard = match mkey::platform::SingleInstanceGuard::acquire() {
+                Some(guard) => guard,
+                None => return,
+            };
+        }
         let open_on_start = !config.start_minimized;
         let auto_update = config.auto_update;
         let state = SharedState::new(config);

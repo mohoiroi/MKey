@@ -21,18 +21,27 @@ impl SingleInstanceGuard {
         use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
         use windows_sys::Win32::System::Threading::CreateMutexW;
 
+        let wait_restart = std::env::args().any(|a| a == "--wait-restart");
+        let retries = if wait_restart { 12 } else { 1 };
         let name = to_wide("Global\\MKeySingleInstanceMutex");
-        unsafe {
-            let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
-            if handle.is_null() {
-                return None;
+        for attempt in 0..retries {
+            unsafe {
+                let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+                if handle.is_null() {
+                    return None;
+                }
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    CloseHandle(handle);
+                    if attempt + 1 < retries {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        continue;
+                    }
+                    return None;
+                }
+                return Some(Self { handle });
             }
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                CloseHandle(handle);
-                return None;
-            }
-            Some(Self { handle })
         }
+        None
     }
 }
 
@@ -416,6 +425,174 @@ pub fn pick_import_config_path(owner: windows_sys::Win32::Foundation::HWND) -> O
     None
 }
 
+/// Mở hộp thoại Windows gốc để chọn tệp bảng gõ tắt UniKey / EVKey (`*.txt`).
+#[cfg(windows)]
+pub fn pick_import_macro_txt_path(owner: windows_sys::Win32::Foundation::HWND) -> Option<std::path::PathBuf> {
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+
+    let filter: Vec<u16> = "Bảng gõ tắt UniKey/EVKey (*.txt)\0*.txt\0Tất cả tệp (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title = to_wide("Nhập bảng gõ tắt (.txt)");
+    let mut file_buf = [0u16; 1024];
+
+    unsafe {
+        let mut ofn: OPENFILENAMEW = zeroed();
+        ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+        if GetOpenFileNameW(&mut ofn) != 0 {
+            let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            let s = String::from_utf16_lossy(&file_buf[..end]);
+            if !s.is_empty() {
+                return Some(std::path::PathBuf::from(s));
+            }
+        }
+    }
+    None
+}
+
+/// Đọc văn bản Unicode (`CF_UNICODETEXT`) từ Clipboard Windows.
+#[cfg(windows)]
+pub fn read_clipboard_text() -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, OpenClipboard,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let h_data = GetClipboardData(CF_UNICODETEXT);
+        let result = if !h_data.is_null() {
+            let ptr = GlobalLock(h_data as _) as *const u16;
+            if !ptr.is_null() {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let text = String::from_utf16_lossy(slice);
+                GlobalUnlock(h_data as _);
+                Some(text)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        CloseClipboard();
+        result
+    }
+}
+
+/// Ghi văn bản Unicode (`CF_UNICODETEXT`) vào Clipboard Windows.
+#[cfg(windows)]
+pub fn write_clipboard_text(text: &str) -> bool {
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+
+    const CF_UNICODETEXT: u32 = 13;
+    let wide = to_wide(text);
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let h_mem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+        if h_mem.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let ptr = GlobalLock(h_mem) as *mut u16;
+        if ptr.is_null() {
+            GlobalFree(h_mem);
+            CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        GlobalUnlock(h_mem);
+        let ok = !SetClipboardData(CF_UNICODETEXT, h_mem as _).is_null();
+        if !ok {
+            GlobalFree(h_mem);
+        }
+        CloseClipboard();
+        ok
+    }
+}
+
+/// Kiểm tra tiến trình MKey hiện tại có đang chạy với quyền Quản trị viên (Administrator) hay không.
+#[cfg(windows)]
+pub fn is_running_as_admin() -> bool {
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elev: TOKEN_ELEVATION = zeroed();
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elev as *mut TOKEN_ELEVATION as *mut _,
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        );
+        CloseHandle(token);
+        ok != 0 && elev.TokenIsElevated != 0
+    }
+}
+
+/// Khởi chạy lại `MKey.exe` với quyền Quản trị viên (UAC `runas`). Trả về `true` nếu người dùng đồng ý.
+#[cfg(windows)]
+pub fn relaunch_as_admin() -> bool {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let verb = to_wide("runas");
+    let file = to_wide(&exe.to_string_lossy());
+    let params = to_wide("--wait-restart");
+    unsafe {
+        let res = ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+        (res as isize) > 32
+    }
+}
+
 /// Kiểm tra xem IME hệ thống (tiếng Nhật / Trung / Hàn) có đang mở không (port từ `OpenKey.cpp`).
 #[cfg(windows)]
 pub fn is_system_ime_open(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
@@ -436,9 +613,12 @@ pub fn is_system_ime_open(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     }
 }
 
-/// Đăng ký hoặc hủy khởi động cùng Windows qua `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (port từ `OpenKeyHelper.cpp`).
+/// Đăng ký hoặc hủy khởi động cùng Windows:
+/// - Nếu `run_as_admin == true`: tạo tác vụ ẩn `MKeyAutoStart` qua Task Scheduler (`/RL HIGHEST`) để tự mở quyền Admin không hiện UAC.
+/// - Nếu `run_as_admin == false`: dùng khóa `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` chuẩn.
 #[cfg(windows)]
-pub fn set_run_on_startup(enabled: bool) -> Result<(), String> {
+pub fn set_run_on_startup(enabled: bool, run_as_admin: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
@@ -447,9 +627,28 @@ pub fn set_run_on_startup(enabled: bool) -> Result<(), String> {
         KEY_SET_VALUE, REG_SZ,
     };
 
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let subkey = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     let value_name = to_wide("MKey");
     let legacy_name = to_wide("VietKeyRS");
+
+    let exe_path = unsafe {
+        let mut exe_buf = [0u16; 512];
+        let len = GetModuleFileNameW(null_mut(), exe_buf.as_mut_ptr(), exe_buf.len() as u32);
+        if len == 0 {
+            None
+        } else {
+            Some(String::from_utf16_lossy(&exe_buf[..len as usize]))
+        }
+    };
+
+    // Luôn dọn tác vụ Task Scheduler cũ khi tắt hoặc chuyển sang chế độ thường
+    if !enabled || !run_as_admin {
+        let _ = std::process::Command::new("schtasks.exe")
+            .args(["/Delete", "/TN", "MKeyAutoStart", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
 
     unsafe {
         let mut hkey: HKEY = null_mut();
@@ -467,13 +666,48 @@ pub fn set_run_on_startup(enabled: bool) -> Result<(), String> {
         // Dọn khóa cũ VietKeyRS nếu từng bật trước đây
         let _ = RegDeleteValueW(hkey, legacy_name.as_ptr());
 
-        let res = if enabled {
-            let mut exe_buf = [0u16; 512];
-            let len = GetModuleFileNameW(null_mut(), exe_buf.as_mut_ptr(), exe_buf.len() as u32);
-            if len == 0 {
-                Err("Không lấy được đường dẫn tệp thực thi".into())
+        let res = if enabled && run_as_admin {
+            // Xóa HKCU\Run để không chạy trùng 2 bản
+            let _ = RegDeleteValueW(hkey, value_name.as_ptr());
+            if let Some(ref path) = exe_path {
+                let tr = format!("\"{}\"", path);
+                let ok = std::process::Command::new("schtasks.exe")
+                    .args([
+                        "/Create",
+                        "/TN",
+                        "MKeyAutoStart",
+                        "/TR",
+                        &tr,
+                        "/SC",
+                        "ONLOGON",
+                        "/RL",
+                        "HIGHEST",
+                        "/F",
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if ok {
+                    Ok(())
+                } else {
+                    // Dự phòng ghi HKCU\Run nếu chưa có quyền Admin để tạo Scheduled Task
+                    let cmd = to_wide(&tr);
+                    let byte_len = (cmd.len() * 2) as u32;
+                    let _ = RegSetValueExW(
+                        hkey,
+                        value_name.as_ptr(),
+                        0,
+                        REG_SZ,
+                        cmd.as_ptr() as *const u8,
+                        byte_len,
+                    );
+                    Ok(())
+                }
             } else {
-                let path = String::from_utf16_lossy(&exe_buf[..len as usize]);
+                Err("Không lấy được đường dẫn tệp thực thi".into())
+            }
+        } else if enabled {
+            if let Some(ref path) = exe_path {
                 let cmd = to_wide(&format!("\"{}\"", path));
                 let byte_len = (cmd.len() * 2) as u32;
                 let st = RegSetValueExW(
@@ -489,6 +723,8 @@ pub fn set_run_on_startup(enabled: bool) -> Result<(), String> {
                 } else {
                     Err(format!("Lỗi ghi Registry Startup ({})", st))
                 }
+            } else {
+                Err("Không lấy được đường dẫn tệp thực thi".into())
             }
         } else {
             let _ = RegDeleteValueW(hkey, value_name.as_ptr());

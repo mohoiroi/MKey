@@ -4,10 +4,12 @@ use crate::config::{
     rgb_to_colorref, AppConfig, CustomHotkey, InputMethod, MacroEntry, ThemeMode, ToneStyle,
     TRAY_COLOR_PRESETS,
 };
+use crate::engine::tools::{decode_text_bytes, parse_unikey_macro_txt};
 use crate::icon::{create_brand_icon, render_brand_logo_bgra, render_tray_icon_bgra};
 use crate::platform::updater::{spawn_check_update, spawn_install_update, UpdateStatus};
 use crate::platform::{
-    is_windows_dark_mode, pick_export_config_path, pick_import_config_path, to_wide,
+    is_running_as_admin, is_windows_dark_mode, pick_export_config_path, pick_import_config_path,
+    pick_import_macro_txt_path, relaunch_as_admin, to_wide,
 };
 use crate::state::{SharedState, WM_APP_HOTKEY_REC_KEY, WM_APP_UI_REFRESH};
 use std::cell::RefCell;
@@ -141,11 +143,13 @@ enum UiAction {
     ClearTrayBorder,
     ToggleRunWithWindows,
     ToggleStartMinimized,
+    ToggleRunAsAdmin,
     ToggleAutoUpdate,
     CheckOrInstallUpdate,
     ToggleMacroEnabled,
     ToggleMacroInEnglish,
     AddMacro,
+    ImportMacroTxt,
     ToggleMacroItem(usize),
     DeleteMacroItem(usize),
     ExportConfig,
@@ -163,6 +167,8 @@ struct UiEffect {
     focus_main_window: bool,
     export_config: bool,
     import_config: bool,
+    import_macro_txt: bool,
+    relaunch_admin_state: Option<Arc<SharedState>>,
     close_window: bool,
     quit_state: Option<Arc<SharedState>>,
 }
@@ -178,6 +184,8 @@ impl UiEffect {
             focus_main_window: false,
             export_config: false,
             import_config: false,
+            import_macro_txt: false,
+            relaunch_admin_state: None,
             close_window: false,
             quit_state: None,
         }
@@ -1353,7 +1361,10 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
             data.set_recording(RecordingMode::None);
         }
 
-        if !matches!(action, UiAction::ExportConfig | UiAction::ImportConfig) {
+        if !matches!(
+            action,
+            UiAction::ExportConfig | UiAction::ImportConfig | UiAction::ImportMacroTxt
+        ) {
             data.footer_notice = None;
         }
 
@@ -1366,6 +1377,25 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
                 import_config: true,
                 ..UiEffect::none()
             },
+            UiAction::ImportMacroTxt => UiEffect {
+                import_macro_txt: true,
+                ..UiEffect::none()
+            },
+            UiAction::ToggleRunAsAdmin => {
+                let mut cfg = data.state.config_snapshot();
+                cfg.run_as_admin = !cfg.run_as_admin;
+                let need_relaunch = cfg.run_as_admin && !is_running_as_admin();
+                data.state.apply_config(cfg);
+                UiEffect {
+                    repaint: true,
+                    relaunch_admin_state: if need_relaunch {
+                        Some(data.state.clone())
+                    } else {
+                        None
+                    },
+                    ..UiEffect::none()
+                }
+            }
             UiAction::HideToTray => UiEffect {
                 close_window: true,
                 ..UiEffect::none()
@@ -1701,6 +1731,55 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
         }
         return;
     }
+    if effect.import_macro_txt {
+        if let Some(path) = pick_import_macro_txt_path(hwnd) {
+            let notice = match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let content = decode_text_bytes(&bytes);
+                    let imported = parse_unikey_macro_txt(&content);
+                    if imported.is_empty() {
+                        ("Không tìm thấy từ gõ tắt hợp lệ".to_string(), false)
+                    } else {
+                        let count = imported.len();
+                        let state_opt = ACTIVE_UI.with(|cell| {
+                            cell.borrow().as_ref().map(|d| d.state.clone())
+                        });
+                        if let Some(state) = state_opt {
+                            let mut cfg = state.config_snapshot();
+                            for item in imported {
+                                if let Some(ex) = cfg
+                                    .macros
+                                    .iter_mut()
+                                    .find(|m| m.shortcut.eq_ignore_ascii_case(&item.shortcut))
+                                {
+                                    ex.replacement = item.replacement;
+                                    ex.enabled = true;
+                                } else {
+                                    cfg.macros.push(item);
+                                }
+                            }
+                            state.apply_config(cfg);
+                        }
+                        (format!("Đã nhập {} từ gõ tắt!", count), true)
+                    }
+                }
+                Err(_) => ("Không đọc được tệp .txt".to_string(), false),
+            };
+            ACTIVE_UI.with(|cell| {
+                if let Some(ref mut d) = *cell.borrow_mut() {
+                    d.footer_notice = Some(notice);
+                }
+            });
+            InvalidateRect(hwnd, null(), 0);
+        }
+        return;
+    }
+    if let Some(state) = effect.relaunch_admin_state {
+        if relaunch_as_admin() {
+            state.request_quit();
+        }
+        return;
+    }
     if effect.focus_main_window {
         SetFocus(hwnd);
     }
@@ -1802,6 +1881,10 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
     );
 
     // 2. Thanh 4 Tab gọn (Bộ gõ | Tiện ích | Gõ tắt | Thông tin)
+    let update_available = matches!(
+        data.state.update_status_snapshot(),
+        UpdateStatus::Available { .. }
+    );
     let macro_label = format!("Gõ tắt ({})", cfg.macros.len());
     let tabs = [
         (Tab::Input, "Bộ gõ", data.s(64)),
@@ -1829,6 +1912,17 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
             if selected || hovered { pal.text_primary } else { pal.text_secondary },
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
+        // Chấm thông báo đỏ gọn gàng trên tab Tiện ích khi phát hiện có bản cập nhật mới
+        if tab == Tab::Utilities && update_available {
+            draw_aa_circle(
+                mem_dc,
+                trc.right - data.s(6),
+                trc.top + data.s(11),
+                data.s(3) as f32 + 0.5,
+                rgb(220, 48, 48),
+                pal.header_bg,
+            );
+        }
         if selected {
             fill_rect(
                 mem_dc,
@@ -2717,7 +2811,7 @@ unsafe fn draw_utilities_tab(
         UiAction::ToggleFixChromium,
     );
 
-    // Nhóm 2: Giao diện & Hệ thống (Chủ đề + Màu khay + Khởi động + Ẩn khay + Tự động cập nhật)
+    // Nhóm 2: Giao diện & Hệ thống (Chủ đề + Màu khay + Khởi động + Ẩn khay + Quyền quản trị + Tự động cập nhật)
     let s2_y = g1.bottom + data.s(20);
     draw_section_label(hdc, data, pal, x, s2_y, cw, "Giao diện & Hệ thống");
     let g2_top = s2_y + data.s(22);
@@ -2728,7 +2822,7 @@ unsafe fn draw_utilities_tab(
         left: x,
         top: g2_top,
         right: x + cw,
-        bottom: g2_top + theme_h + tray_palette_h + sys_row_h * 3 + data.s(18),
+        bottom: g2_top + theme_h + tray_palette_h + sys_row_h * 4 + data.s(20),
     };
     draw_rounded_card(hdc, g2, data.s(10), pal.surface_bg, pal.surface_border);
 
@@ -2786,8 +2880,27 @@ unsafe fn draw_utilities_tab(
     );
     draw_divider(hdc, g2.left + pad_x, r1_top + sys_row_h * 2 + data.s(3), cw - pad_x * 2, pal.surface_border);
 
+    // Hàng Chạy với quyền Quản trị viên (Admin)
+    let admin_top = r1_top + sys_row_h * 2 + data.s(4);
+    let admin_desc = if is_running_as_admin() {
+        "Đang chạy quyền Quản trị viên (gõ được mọi ứng dụng)"
+    } else {
+        "Bật để gõ trong Task Manager, Terminal Admin..."
+    };
+    draw_clickable_toggle_row(
+        hdc,
+        data,
+        pal,
+        RECT { left: g2.left + data.s(6), top: admin_top, right: g2.right - data.s(6), bottom: admin_top + sys_row_h },
+        "Chạy với quyền quản trị",
+        admin_desc,
+        cfg.run_as_admin,
+        UiAction::ToggleRunAsAdmin,
+    );
+    draw_divider(hdc, g2.left + pad_x, admin_top + sys_row_h + data.s(1), cw - pad_x * 2, pal.surface_border);
+
     // Hàng Tự động cập nhật (bật/tắt + nút Kiểm tra / Cập nhật ngay)
-    let upd_top = r1_top + sys_row_h * 2 + data.s(4);
+    let upd_top = admin_top + sys_row_h + data.s(2);
     let upd_status = data.state.update_status_snapshot();
     let (upd_desc, upd_btn_lbl, is_avail) = match &upd_status {
         UpdateStatus::Idle => (
@@ -3419,12 +3532,52 @@ unsafe fn draw_macros_tab(
         UiAction::AddMacro,
     );
 
-    let c2_top = c1.bottom + data.s(18);
+    // Thanh công cụ gọn giữa ô thêm và danh sách: tiêu đề / thông báo nhập + nút Nhập .txt (UniKey/EVKey)
+    let bar_top = c1.bottom + data.s(10);
+    let bar_h = data.s(26);
+    if let Some((ref msg, ok)) = data.footer_notice {
+        draw_text(
+            hdc,
+            msg,
+            RECT { left: x + data.s(2), top: bar_top, right: x + cw - data.s(110), bottom: bar_top + bar_h },
+            data.fonts.caption,
+            if ok { pal.success_green } else { pal.danger_fg },
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+    } else {
+        draw_text(
+            hdc,
+            "Danh sách gõ tắt",
+            RECT { left: x + data.s(2), top: bar_top, right: x + cw - data.s(110), bottom: bar_top + bar_h },
+            data.fonts.section,
+            pal.text_muted,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+    }
+    let imp_txt_rc = RECT {
+        left: x + cw - data.s(104),
+        top: bar_top,
+        right: x + cw,
+        bottom: bar_top + bar_h,
+    };
+    draw_button(
+        hdc,
+        data,
+        imp_txt_rc,
+        "Nhập .txt",
+        pal.track_bg,
+        pal.row_hover,
+        pal.surface_border,
+        pal.text_primary,
+        UiAction::ImportMacroTxt,
+    );
+
+    let c2_top = bar_top + bar_h + data.s(8);
     let c2 = RECT {
         left: x,
         top: c2_top,
         right: x + cw,
-        bottom: c2_top + data.s(308),
+        bottom: c2_top + data.s(282),
     };
     draw_rounded_card(hdc, c2, data.s(10), pal.surface_bg, pal.surface_border);
 

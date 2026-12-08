@@ -1,9 +1,15 @@
 #![cfg(windows)]
 
 use crate::config::{rgb_to_colorref, InputMethod};
+use crate::engine::tools::{apply_clipboard_action, ClipboardAction};
 use crate::icon::create_tray_icon;
-use crate::platform::{get_foreground_exe_name, to_wide};
-use crate::state::{SharedState, WM_APP_OPEN_SETTINGS, WM_APP_QUIT, WM_APP_TRAY_UPDATE};
+use crate::platform::updater::UpdateStatus;
+use crate::platform::{
+    get_foreground_exe_name, read_clipboard_text, to_wide, write_clipboard_text,
+};
+use crate::state::{
+    SharedState, WM_APP_OPEN_SETTINGS, WM_APP_QUIT, WM_APP_TRAY_NOTIFY_UPDATE, WM_APP_TRAY_UPDATE,
+};
 use crate::ui;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -12,15 +18,16 @@ use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, IsDialogMessageW, PostQuitMessage,
     RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, HICON, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
-    WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+    WNDCLASSW,
 };
 
 const WM_TRAY_CALLBACK: u32 = 0x8000 + 200;
@@ -28,6 +35,12 @@ const TRAY_ICON_ID: u32 = 1;
 
 const MENU_TOGGLE_VIET: usize = 1001;
 const MENU_METHOD_BASE: usize = 1100;
+const MENU_CLIP_REMOVE_DIACRITICS: usize = 1150;
+const MENU_CLIP_UPPER: usize = 1151;
+const MENU_CLIP_LOWER: usize = 1152;
+const MENU_CLIP_TITLE: usize = 1153;
+const MENU_CLIP_TCVN3: usize = 1154;
+const MENU_CLIP_VNI: usize = 1155;
 const MENU_OPEN_SETTINGS: usize = 1200;
 const MENU_QUIT: usize = 1201;
 
@@ -206,6 +219,18 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             0
         }
+        WM_APP_TRAY_NOTIFY_UPDATE => {
+            if let Some(state) = TRAY_STATE.get() {
+                if let UpdateStatus::Available { version, .. } = state.update_status_snapshot() {
+                    show_tray_balloon(
+                        hwnd,
+                        &format!("MKey có bản mới {}", version),
+                        "Mở bảng điều khiển → Tiện ích để cập nhật 1 chạm.",
+                    );
+                }
+            }
+            0
+        }
         WM_APP_OPEN_SETTINGS => {
             if let Some(state) = TRAY_STATE.get() {
                 ui::open_or_focus_settings(state.clone());
@@ -252,6 +277,27 @@ unsafe extern "system" fn tray_wnd_proc(
                 {
                     let method = InputMethod::ALL[cmd_id - MENU_METHOD_BASE];
                     state.set_input_method(method);
+                } else if let Some(clip_act) = match cmd_id {
+                    MENU_CLIP_REMOVE_DIACRITICS => Some(ClipboardAction::RemoveDiacritics),
+                    MENU_CLIP_UPPER => Some(ClipboardAction::ToUpper),
+                    MENU_CLIP_LOWER => Some(ClipboardAction::ToLower),
+                    MENU_CLIP_TITLE => Some(ClipboardAction::ToTitleCase),
+                    MENU_CLIP_TCVN3 => Some(ClipboardAction::Tcvn3ToUnicode),
+                    MENU_CLIP_VNI => Some(ClipboardAction::VniToUnicode),
+                    _ => None,
+                } {
+                    if let Some(src) = read_clipboard_text() {
+                        if !src.is_empty() {
+                            let converted = apply_clipboard_action(clip_act, &src);
+                            if write_clipboard_text(&converted) {
+                                show_tray_balloon(hwnd, "MKey — Clipboard", clip_act.done_message());
+                            }
+                        } else {
+                            show_tray_balloon(hwnd, "MKey — Clipboard", "Clipboard hiện đang trống.");
+                        }
+                    } else {
+                        show_tray_balloon(hwnd, "MKey — Clipboard", "Không có văn bản trong Clipboard.");
+                    }
                 } else if cmd_id == MENU_OPEN_SETTINGS {
                     ui::open_or_focus_settings(state.clone());
                 } else if cmd_id == MENU_QUIT {
@@ -301,6 +347,29 @@ unsafe fn show_context_menu(hwnd: HWND, state: &SharedState) {
 
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
+    // Menu con Công cụ Clipboard (Bỏ dấu, đổi chữ HOA/thường, chuyển mã TCVN3/VNI → Unicode)
+    let clip_menu = CreatePopupMenu();
+    if !clip_menu.is_null() {
+        let clip_items = [
+            (MENU_CLIP_REMOVE_DIACRITICS, "Bỏ dấu tiếng Việt"),
+            (MENU_CLIP_UPPER, "Chuyển sang CHỮ IN HOA"),
+            (MENU_CLIP_LOWER, "Chuyển sang chữ thường"),
+            (MENU_CLIP_TITLE, "Viết Hoa Chữ Cái Đầu Từ"),
+            (MENU_CLIP_TCVN3, "Chuyển mã TCVN3 → Unicode"),
+            (MENU_CLIP_VNI, "Chuyển mã VNI-Windows → Unicode"),
+        ];
+        for (idx, (id, text)) in clip_items.iter().enumerate() {
+            if idx == 4 {
+                AppendMenuW(clip_menu, MF_SEPARATOR, 0, null());
+            }
+            let lbl = to_wide(text);
+            AppendMenuW(clip_menu, MF_STRING, *id, lbl.as_ptr());
+        }
+        let sub_lbl = to_wide("Công cụ Clipboard");
+        AppendMenuW(menu, MF_POPUP, clip_menu as usize, sub_lbl.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    }
+
     let open_label = to_wide("Mở bảng điều khiển...");
     AppendMenuW(menu, MF_STRING, MENU_OPEN_SETTINGS, open_label.as_ptr());
 
@@ -320,4 +389,25 @@ unsafe fn show_context_menu(hwnd: HWND, state: &SharedState) {
         null(),
     );
     DestroyMenu(menu);
+}
+
+unsafe fn show_tray_balloon(hwnd: HWND, title: &str, body: &str) {
+    let mut nid: NOTIFYICONDATAW = zeroed();
+    nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ICON_ID;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+
+    let t_wide: Vec<u16> = title.encode_utf16().collect();
+    let t_len = t_wide.len().min(nid.szInfoTitle.len() - 1);
+    nid.szInfoTitle[..t_len].copy_from_slice(&t_wide[..t_len]);
+    nid.szInfoTitle[t_len] = 0;
+
+    let b_wide: Vec<u16> = body.encode_utf16().collect();
+    let b_len = b_wide.len().min(nid.szInfo.len() - 1);
+    nid.szInfo[..b_len].copy_from_slice(&b_wide[..b_len]);
+    nid.szInfo[b_len] = 0;
+
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
