@@ -3023,11 +3023,11 @@ unsafe fn draw_utilities_tab(
         UiAction::CheckOrInstallUpdate,
     );
 
-    // Nhóm 3: Sao lưu & Phục hồi (Xuất / Nhập cài đặt .json)
+    // Nhóm 3: Sao lưu & Phục hồi (Xuất / Nhập cài đặt .json — bố cục ngang gọn đồng bộ)
     let s3_y = g2.bottom + data.s(20);
     draw_section_label(hdc, data, pal, x, s3_y, cw, "Sao lưu & Phục hồi");
     let g3_top = s3_y + data.s(22);
-    let g3_h = data.s(98);
+    let g3_h = data.s(62);
     let g3 = RECT {
         left: x,
         top: g3_top,
@@ -3036,31 +3036,44 @@ unsafe fn draw_utilities_tab(
     };
     draw_rounded_card(hdc, g3, data.s(10), pal.surface_bg, pal.surface_border);
 
+    let btn_w = data.s(64);
+    let btn_h = data.s(28);
+    let btn_y = g3.top + (g3_h - btn_h) / 2;
+    let imp_rc = RECT {
+        left: g3.right - pad_x - btn_w,
+        top: btn_y,
+        right: g3.right - pad_x,
+        bottom: btn_y + btn_h,
+    };
+    let exp_rc = RECT {
+        left: imp_rc.left - data.s(8) - btn_w,
+        top: btn_y,
+        right: imp_rc.left - data.s(8),
+        bottom: btn_y + btn_h,
+    };
+
+    let info_r = exp_rc.left - data.s(12);
     draw_text(
         hdc,
         "Xuất & nhập cấu hình",
-        RECT { left: g3.left + pad_x, top: g3.top + data.s(12), right: g3.right - pad_x, bottom: g3.top + data.s(31) },
+        RECT { left: g3.left + pad_x, top: g3.top + data.s(12), right: info_r, bottom: g3.top + data.s(31) },
         data.fonts.body_bold,
         pal.text_primary,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
+    let (sub_txt, sub_col) = match &data.footer_notice {
+        Some((msg, ok)) => (msg.as_str(), if *ok { pal.success_green } else { pal.danger_fg }),
+        None => ("Sao lưu hoặc khôi phục qua tệp JSON", pal.text_secondary),
+    };
     draw_text(
         hdc,
-        "Sao lưu hoặc khôi phục thiết lập qua tệp JSON",
-        RECT { left: g3.left + pad_x, top: g3.top + data.s(31), right: g3.right - pad_x, bottom: g3.top + data.s(48) },
+        sub_txt,
+        RECT { left: g3.left + pad_x, top: g3.top + data.s(32), right: info_r, bottom: g3.top + data.s(50) },
         data.fonts.caption,
-        pal.text_secondary,
+        sub_col,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
-    let btn_y = g3.top + data.s(56);
-    let btn_h = data.s(30);
-    let exp_rc = RECT {
-        left: g3.left + pad_x,
-        top: btn_y,
-        right: g3.left + pad_x + data.s(76),
-        bottom: btn_y + btn_h,
-    };
     draw_button(
         hdc,
         data,
@@ -3072,13 +3085,6 @@ unsafe fn draw_utilities_tab(
         pal.text_primary,
         UiAction::ExportConfig,
     );
-
-    let imp_rc = RECT {
-        left: exp_rc.right + data.s(8),
-        top: btn_y,
-        right: exp_rc.right + data.s(8) + data.s(76),
-        bottom: btn_y + btn_h,
-    };
     draw_button(
         hdc,
         data,
@@ -3090,22 +3096,6 @@ unsafe fn draw_utilities_tab(
         pal.text_primary,
         UiAction::ImportConfig,
     );
-
-    if let Some((ref msg, ok)) = data.footer_notice {
-        draw_text(
-            hdc,
-            msg,
-            RECT {
-                left: imp_rc.right + data.s(12),
-                top: btn_y,
-                right: g3.right - pad_x,
-                bottom: btn_y + btn_h,
-            },
-            data.fonts.caption,
-            if ok { pal.success_green } else { pal.danger_fg },
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
-    }
 
     g3.bottom - y
 }
