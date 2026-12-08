@@ -2607,7 +2607,7 @@ unsafe fn draw_utilities_tab(
     draw_section_label(hdc, data, pal, x, s2_y, cw, "Giao diện & Hệ thống");
     let g2_top = s2_y + data.s(22);
     let theme_h = data.s(48);
-    let tray_palette_h = data.s(48);
+    let tray_palette_h = data.s(54);
     let sys_row_h = data.s(54);
     let g2 = RECT {
         left: x,
@@ -2809,9 +2809,9 @@ unsafe fn draw_utilities_tab(
     g3.bottom - y
 }
 
-/// Hàng chỉnh màu biểu tượng khay siêu gọn (1 hàng duy nhất 48px):
-/// `[ Biểu tượng khay ]   [ ● Màu trong ]  [ ● Màu viền ] [×]     [ V  E ]`
-/// Bấm trực tiếp vào từng nút màu để mở bảng 16.7 triệu màu RGB gốc của Windows.
+/// Hàng chỉnh màu biểu tượng khay chuyên nghiệp, thẳng hàng chuẩn cột với "Chủ đề":
+/// `[ Biểu tượng khay ]   [ ● Chữ ]  [ ● Viền ] [×]          [ V | E ]`
+/// Bấm trực tiếp vào `Chữ` hoặc `Viền` để mở bảng 16.7 triệu màu RGB gốc của Windows.
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_tray_style_block(
     hdc: HDC,
@@ -2823,9 +2823,9 @@ unsafe fn draw_tray_style_block(
     fill_rgb: [u8; 3],
     border_rgb: Option<[u8; 3]>,
 ) {
-    let row_h = data.s(46);
+    let row_h = data.s(52);
     let cy = y + row_h / 2;
-    let label_w = data.s(104);
+    let label_w = data.s(96);
 
     draw_text(
         hdc,
@@ -2836,25 +2836,27 @@ unsafe fn draw_tray_style_block(
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
 
-    let btn_h = data.s(28);
+    let ctrl_x = x + label_w + data.s(6);
+    let btn_h = data.s(30);
     let btn_top = cy - btn_h / 2;
     let btn_bot = btn_top + btn_h;
     let dot_r = data.s(6) as f32 + 0.5;
 
-    // 1. Nút chọn Màu trong (mở bảng màu RGB đầy đủ)
+    // 1. Nút chọn màu chữ (màu trong)
     let fill_rc = RECT {
-        left: x + label_w + data.s(8),
+        left: ctrl_x,
         top: btn_top,
-        right: x + label_w + data.s(106),
+        right: ctrl_x + data.s(86),
         bottom: btn_bot,
     };
     let f_idx = data.hits.len();
     let f_hov = data.hovered_idx == Some(f_idx);
     let f_bg = if f_hov { pal.row_hover } else { pal.track_bg };
-    draw_rounded_card(hdc, fill_rc, data.s(7), f_bg, pal.surface_border);
+    let f_border = if f_hov { pal.selected_border } else { pal.surface_border };
+    draw_rounded_card(hdc, fill_rc, data.s(7), f_bg, f_border);
     draw_aa_color_swatch(
         hdc,
-        fill_rc.left + data.s(14),
+        fill_rc.left + data.s(15),
         cy,
         dot_r,
         rgb_to_colorref(fill_rgb),
@@ -2867,8 +2869,8 @@ unsafe fn draw_tray_style_block(
     );
     draw_text(
         hdc,
-        "Màu trong",
-        RECT { left: fill_rc.left + data.s(27), top: fill_rc.top, right: fill_rc.right - data.s(6), bottom: fill_rc.bottom },
+        "Màu chữ",
+        RECT { left: fill_rc.left + data.s(28), top: fill_rc.top, right: fill_rc.right - data.s(6), bottom: fill_rc.bottom },
         data.fonts.caption,
         pal.text_primary,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -2878,21 +2880,22 @@ unsafe fn draw_tray_style_block(
         action: UiAction::PickCustomTrayFill,
     });
 
-    // 2. Nút chọn Màu viền (mở bảng màu RGB đầy đủ)
+    // 2. Nút chọn màu viền
     let border_rc = RECT {
         left: fill_rc.right + data.s(8),
         top: btn_top,
-        right: fill_rc.right + data.s(8) + data.s(92),
+        right: fill_rc.right + data.s(8) + data.s(86),
         bottom: btn_bot,
     };
     let b_idx = data.hits.len();
     let b_hov = data.hovered_idx == Some(b_idx);
     let b_bg = if b_hov { pal.row_hover } else { pal.track_bg };
-    draw_rounded_card(hdc, border_rc, data.s(7), b_bg, pal.surface_border);
+    let b_border = if b_hov { pal.selected_border } else { pal.surface_border };
+    draw_rounded_card(hdc, border_rc, data.s(7), b_bg, b_border);
     if let Some(brgb) = border_rgb {
         draw_aa_color_swatch(
             hdc,
-            border_rc.left + data.s(14),
+            border_rc.left + data.s(15),
             cy,
             dot_r,
             rgb_to_colorref(brgb),
@@ -2906,7 +2909,7 @@ unsafe fn draw_tray_style_block(
     } else {
         draw_aa_none_swatch(
             hdc,
-            border_rc.left + data.s(14),
+            border_rc.left + data.s(15),
             cy,
             dot_r,
             b_bg,
@@ -2922,7 +2925,7 @@ unsafe fn draw_tray_style_block(
     draw_text(
         hdc,
         "Màu viền",
-        RECT { left: border_rc.left + data.s(27), top: border_rc.top, right: border_rc.right - data.s(6), bottom: border_rc.bottom },
+        RECT { left: border_rc.left + data.s(28), top: border_rc.top, right: border_rc.right - data.s(6), bottom: border_rc.bottom },
         data.fonts.caption,
         pal.text_primary,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -2932,12 +2935,12 @@ unsafe fn draw_tray_style_block(
         action: UiAction::PickCustomTrayBorder,
     });
 
-    // Nút nhỏ bỏ viền (chỉ hiện khi đang có viền)
+    // Nút nhỏ bỏ viền (hiện gọn ngay cạnh khi đang bật viền)
     if border_rgb.is_some() {
         let clr_rc = RECT {
-            left: border_rc.right + data.s(5),
+            left: border_rc.right + data.s(6),
             top: btn_top,
-            right: border_rc.right + data.s(5) + data.s(26),
+            right: border_rc.right + data.s(6) + data.s(28),
             bottom: btn_bot,
         };
         draw_button(
@@ -2953,35 +2956,47 @@ unsafe fn draw_tray_style_block(
         );
     }
 
-    // 3. Ô xem trước trực tiếp V / E gọn gàng sát mép phải
+    // 3. Khung xem trước kiểu thanh tác vụ Windows: [ V | E ] sắc nét sát mép phải
+    let prev_w = data.s(68);
     let prev_box = RECT {
-        left: x + w - data.s(58),
-        top: btn_top + data.s(1),
+        left: x + w - prev_w,
+        top: btn_top,
         right: x + w,
-        bottom: btn_bot - data.s(1),
+        bottom: btn_bot,
     };
-    draw_rounded_card(hdc, prev_box, data.s(6), pal.track_bg, pal.surface_border);
-    let icon_sz = data.s(16) as u32;
+    draw_rounded_card(hdc, prev_box, data.s(7), pal.canvas_bg, pal.surface_border);
+    let prev_mid = (prev_box.left + prev_box.right) / 2;
+    fill_rect(
+        hdc,
+        RECT {
+            left: prev_mid,
+            top: prev_box.top + data.s(6),
+            right: prev_mid + 1,
+            bottom: prev_box.bottom - data.s(6),
+        },
+        pal.surface_border,
+    );
+    let icon_sz = data.s(17) as u32;
     let py = (prev_box.top + prev_box.bottom - icon_sz as i32) / 2;
     draw_tray_preview_bitmap(
         hdc,
-        prev_box.left + data.s(8),
+        prev_box.left + (prev_mid - prev_box.left - icon_sz as i32) / 2,
         py,
         icon_sz,
         true,
         fill_rgb,
         border_rgb,
-        pal.track_bg,
+        pal.canvas_bg,
     );
     draw_tray_preview_bitmap(
         hdc,
-        prev_box.left + data.s(33),
+        prev_mid + (prev_box.right - prev_mid - icon_sz as i32) / 2,
         py,
         icon_sz,
         false,
         fill_rgb,
         border_rgb,
-        pal.track_bg,
+        pal.canvas_bg,
     );
 }
 

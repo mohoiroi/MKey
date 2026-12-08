@@ -123,9 +123,9 @@ pub fn rasterize_cropped_glyph_to_bgra(
         return out;
     }
 
-    // 2. Nếu có màu viền -> tạo mask giãn hình tròn bán kính `rad` ở độ phân giải cao (128x128)
+    // 2. Nếu có màu viền -> tạo mask giãn hình tròn bán kính 5px (tỷ lệ tối ưu ~1px ở icon 16-24px, giữ khe chữ E thoáng sắc nét)
     let has_border = border_rgb.is_some();
-    let rad: i32 = if has_border { 7 } else { 0 };
+    let rad: i32 = if has_border { 5 } else { 0 };
     let border_mask = if has_border {
         let mut mask = vec![0u8; hs * hs];
         let mut offsets = Vec::new();
