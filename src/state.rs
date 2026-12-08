@@ -167,9 +167,8 @@ impl SharedState {
                     cfg.app_language_map = sm.snapshot();
                 }
             }
-            let snapshot = cfg.clone();
-            self.engine.lock().update_config(snapshot.clone());
-            let _ = snapshot.save();
+            self.engine.lock().set_vietnamese_enabled(enabled);
+            let _ = cfg.save();
         }
         #[cfg(windows)]
         if should_play_sound {
@@ -186,30 +185,28 @@ impl SharedState {
     /// Áp dụng Smart Switch Key khi chuyển cửa sổ sang ứng dụng khác (port `OpenKey.cpp` `winEventProcCallback`).
     pub fn handle_app_switch(&self, exe_name: &str) {
         self.engine.lock().reset();
-        let enabled = self.config.read().smart_switch_key;
+        let (enabled, current_viet) = {
+            let cfg = self.config.read();
+            (cfg.smart_switch_key, cfg.vietnamese_enabled)
+        };
         if !enabled {
             return;
         }
-        let current_viet = self.config.read().vietnamese_enabled;
         let switch_target = self.smart_switch.lock().on_app_switch(exe_name, current_viet);
 
         let mut changed_lang = false;
-        let mut need_save = false;
 
         {
             let mut cfg = self.config.write();
             if let Some(saved_lang) = switch_target {
                 if cfg.vietnamese_enabled != saved_lang {
                     cfg.vietnamese_enabled = saved_lang;
-                    self.engine.lock().update_config(cfg.clone());
+                    self.engine.lock().set_vietnamese_enabled(saved_lang);
                     changed_lang = true;
                 }
             } else {
                 // Ứng dụng mới vừa được ghi nhận vào bản đồ Smart Switch
                 cfg.app_language_map = self.smart_switch.lock().snapshot();
-                need_save = true;
-            }
-            if need_save {
                 let _ = cfg.save();
             }
         }

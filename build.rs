@@ -30,8 +30,8 @@ fn main() {
         r#"1 ICON "{ico}"
 
 1 VERSIONINFO
-FILEVERSION 0,2,0,0
-PRODUCTVERSION 0,2,0,0
+FILEVERSION 0,3,0,0
+PRODUCTVERSION 0,3,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -44,12 +44,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Mohoiroi\0"
             VALUE "FileDescription", "MKey - Vietnamese Input Method\0"
-            VALUE "FileVersion", "0.2.0.0\0"
+            VALUE "FileVersion", "0.3.0.0\0"
             VALUE "InternalName", "MKey\0"
             VALUE "LegalCopyright", "MIT License - Mohoiroi\0"
             VALUE "OriginalFilename", "MKey.exe\0"
             VALUE "ProductName", "MKey\0"
-            VALUE "ProductVersion", "0.2.0\0"
+            VALUE "ProductVersion", "0.3.0\0"
         END
     END
     BLOCK "VarFileInfo"

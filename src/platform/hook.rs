@@ -237,7 +237,6 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         }
     }
 
-    let fg_hwnd = GetForegroundWindow();
     if is_system_ime_open(fg_hwnd) {
         return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
     }

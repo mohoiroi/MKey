@@ -9,7 +9,7 @@ use crate::icon::{create_brand_icon, render_brand_logo_bgra, render_tray_icon_bg
 use crate::platform::updater::{spawn_check_update, spawn_install_update, UpdateStatus};
 use crate::platform::{
     is_running_as_admin, is_windows_dark_mode, pick_export_config_path, pick_import_config_path,
-    pick_import_macro_txt_path, relaunch_as_admin, to_wide,
+    pick_import_macro_txt_path, relaunch_as_admin, to_wide, trim_process_memory,
 };
 use crate::state::{SharedState, WM_APP_HOTKEY_REC_KEY, WM_APP_UI_REFRESH};
 use std::cell::RefCell;
@@ -30,7 +30,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     SetBkMode, SetDIBitsToDevice, SetTextColor, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_BOLD,
-    FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+    FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HBRUSH, HDC, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
     PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -422,6 +422,19 @@ struct WindowData {
     edit_bg_brush: HBRUSH,
     edit_shortcut: HWND,
     edit_replacement: HWND,
+    /// Backbuffer GDI tái sử dụng giữa các khung hình (tránh cấp phát/hủy bitmap ~1.5 MB mỗi lần vẽ).
+    mem_dc: HDC,
+    mem_bmp: HBITMAP,
+    mem_old_bmp: *mut std::ffi::c_void,
+    buf_w: i32,
+    buf_h: i32,
+    /// Bộ nhớ đệm bitmap cho phổ màu, thanh Hue, logo và xem trước chữ V/E (hủy sạch khi đóng cửa sổ).
+    cached_sv: Option<(i32, i32, i32, Vec<u8>)>,
+    cached_hue: Option<(i32, i32, Vec<u8>)>,
+    cached_logo: Option<(u32, Vec<u8>)>,
+    tray_preview_v: Option<(u32, [u8; 3], Option<[u8; 3]>, Vec<u8>)>,
+    tray_preview_e: Option<(u32, [u8; 3], Option<[u8; 3]>, Vec<u8>)>,
+    pixel_scratch: Vec<u8>,
 }
 
 impl WindowData {
@@ -497,6 +510,28 @@ impl WindowData {
         self.edit_bg_brush = CreateSolidBrush(self.palette().input_bg);
     }
 
+    unsafe fn ensure_backbuffer(&mut self, screen_hdc: HDC, w: i32, h: i32) -> HDC {
+        if self.mem_dc.is_null() {
+            self.mem_dc = CreateCompatibleDC(screen_hdc);
+        }
+        if self.mem_bmp.is_null() || self.buf_w != w || self.buf_h != h {
+            if !self.mem_bmp.is_null() {
+                if !self.mem_old_bmp.is_null() {
+                    SelectObject(self.mem_dc, self.mem_old_bmp);
+                    self.mem_old_bmp = null_mut();
+                }
+                DeleteObject(self.mem_bmp as _);
+                self.mem_bmp = null_mut();
+            }
+            self.mem_bmp = CreateCompatibleBitmap(screen_hdc, w, h);
+            self.mem_old_bmp = SelectObject(self.mem_dc, self.mem_bmp as _);
+            self.buf_w = w;
+            self.buf_h = h;
+            SetBkMode(self.mem_dc, TRANSPARENT as i32);
+        }
+        self.mem_dc
+    }
+
     unsafe fn cleanup(&mut self) {
         self.set_recording(RecordingMode::None);
         self.fonts.destroy();
@@ -510,6 +545,24 @@ impl WindowData {
             DeleteObject(self.edit_bg_brush as _);
             self.edit_bg_brush = null_mut();
         }
+        if !self.mem_dc.is_null() {
+            if !self.mem_old_bmp.is_null() {
+                SelectObject(self.mem_dc, self.mem_old_bmp);
+                self.mem_old_bmp = null_mut();
+            }
+            if !self.mem_bmp.is_null() {
+                DeleteObject(self.mem_bmp as _);
+                self.mem_bmp = null_mut();
+            }
+            DeleteDC(self.mem_dc);
+            self.mem_dc = null_mut();
+        }
+        self.cached_sv = None;
+        self.cached_hue = None;
+        self.cached_logo = None;
+        self.tray_preview_v = None;
+        self.tray_preview_e = None;
+        self.pixel_scratch = Vec::new();
     }
 }
 
@@ -770,6 +823,17 @@ unsafe extern "system" fn settings_wnd_proc(
                 edit_bg_brush: CreateSolidBrush(Palette::for_theme(dark).input_bg),
                 edit_shortcut,
                 edit_replacement,
+                mem_dc: null_mut(),
+                mem_bmp: null_mut(),
+                mem_old_bmp: null_mut(),
+                buf_w: 0,
+                buf_h: 0,
+                cached_sv: None,
+                cached_hue: None,
+                cached_logo: None,
+                tray_preview_v: None,
+                tray_preview_e: None,
+                pixel_scratch: Vec::new(),
             };
             ACTIVE_UI.with(|cell| *cell.borrow_mut() = Some(data));
             0
@@ -1302,10 +1366,25 @@ unsafe extern "system" fn settings_wnd_proc(
         }
         WM_DESTROY => {
             KillTimer(hwnd, TIMER_LANG_ANIM);
-            let old_data = ACTIVE_UI.with(|cell| cell.borrow_mut().take());
-            if let Some(mut data) = old_data {
-                data.state.settings_hwnd.store(0, Ordering::SeqCst);
-                data.cleanup();
+            let tray_hwnd = {
+                let old_data = ACTIVE_UI.with(|cell| cell.borrow_mut().take());
+                if let Some(mut data) = old_data {
+                    data.state.settings_hwnd.store(0, Ordering::SeqCst);
+                    let th = data.state.tray_hwnd.load(Ordering::SeqCst) as HWND;
+                    data.cleanup();
+                    th
+                } else {
+                    null_mut()
+                }
+            };
+            trim_process_memory();
+            if !tray_hwnd.is_null() {
+                windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    tray_hwnd,
+                    crate::tray::WM_APP_SCHEDULE_TRIM,
+                    0,
+                    0,
+                );
             }
             0
         }
@@ -1798,10 +1877,7 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
     let w = (rc.right - rc.left).max(1);
     let h = (rc.bottom - rc.top).max(1);
 
-    let mem_dc = CreateCompatibleDC(screen_hdc);
-    let mem_bmp = CreateCompatibleBitmap(screen_hdc, w, h);
-    let old_bmp = SelectObject(mem_dc, mem_bmp as _);
-    SetBkMode(mem_dc, TRANSPARENT as i32);
+    let mem_dc = data.ensure_backbuffer(screen_hdc, w, h);
 
     let pal = data.palette();
     let cfg = data.state.config_snapshot();
@@ -2062,9 +2138,6 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
     }
 
     BitBlt(screen_hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-    SelectObject(mem_dc, old_bmp);
-    DeleteObject(mem_bmp as _);
-    DeleteDC(mem_dc);
 }
 
 /// Bộ chuyển ngôn ngữ 2 trạng thái ngang hàng `[ Anh | Việt ]` có hoạt ảnh trượt mượt 60fps.
@@ -3208,6 +3281,7 @@ unsafe fn draw_tray_style_block(
     let py = (prev_box.top + prev_box.bottom - icon_sz as i32) / 2;
     draw_tray_preview_bitmap(
         hdc,
+        data,
         prev_box.left + (prev_mid - prev_box.left - icon_sz as i32) / 2,
         py,
         icon_sz,
@@ -3218,6 +3292,7 @@ unsafe fn draw_tray_style_block(
     );
     draw_tray_preview_bitmap(
         hdc,
+        data,
         prev_mid + (prev_box.right - prev_mid - icon_sz as i32) / 2,
         py,
         icon_sz,
@@ -3231,6 +3306,7 @@ unsafe fn draw_tray_style_block(
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_tray_preview_bitmap(
     hdc: HDC,
+    data: &mut WindowData,
     x: i32,
     y: i32,
     size: u32,
@@ -3239,9 +3315,40 @@ unsafe fn draw_tray_preview_bitmap(
     border_rgb: Option<[u8; 3]>,
     bg: COLORREF,
 ) {
-    let mut pixels = render_tray_icon_bgra(vietnamese, size, fill_rgb, border_rgb);
+    let slot = if vietnamese {
+        &mut data.tray_preview_v
+    } else {
+        &mut data.tray_preview_e
+    };
+    let need_rebuild = match slot {
+        Some((sz, f, b, _)) => *sz != size || *f != fill_rgb || *b != border_rgb,
+        None => true,
+    };
+    if need_rebuild {
+        *slot = Some((
+            size,
+            fill_rgb,
+            border_rgb,
+            render_tray_icon_bgra(vietnamese, size, fill_rgb, border_rgb),
+        ));
+    }
+    let premul = &slot.as_ref().unwrap().3;
+    blend_premultiplied_and_blit(hdc, x, y, size, premul, bg, &mut data.pixel_scratch);
+}
+
+unsafe fn blend_premultiplied_and_blit(
+    hdc: HDC,
+    x: i32,
+    y: i32,
+    size: u32,
+    premul: &[u8],
+    bg: COLORREF,
+    scratch: &mut Vec<u8>,
+) {
+    scratch.clear();
+    scratch.extend_from_slice(premul);
     let (bg_b, bg_g, bg_r) = colorref_bgr_f32(bg);
-    for px in pixels.chunks_exact_mut(4) {
+    for px in scratch.chunks_exact_mut(4) {
         let a = px[3] as f32 / 255.0;
         let inv = 1.0 - a;
         px[0] = (px[0] as f32 + bg_b * inv).round().clamp(0.0, 255.0) as u8;
@@ -3249,7 +3356,7 @@ unsafe fn draw_tray_preview_bitmap(
         px[2] = (px[2] as f32 + bg_r * inv).round().clamp(0.0, 255.0) as u8;
         px[3] = 255;
     }
-    blit_bgra32(hdc, x, y, size as i32, size as i32, &pixels);
+    blit_bgra32(hdc, x, y, size as i32, size as i32, scratch);
 }
 
 /// Vẽ chấm tròn "Không viền" khử răng cưa 4x4 SSAA có nét gạch chéo tinh tế.
@@ -3357,7 +3464,7 @@ unsafe fn draw_about_tab(
     let logo_sz = data.s(58);
     let logo_x = hero.left + pad_x;
     let logo_y = hero.top + (hero_h - logo_sz) / 2;
-    draw_brand_logo_bitmap(hdc, logo_x, logo_y, logo_sz as u32, pal.surface_bg);
+    draw_brand_logo_bitmap(hdc, data, logo_x, logo_y, logo_sz as u32, pal.surface_bg);
 
     let text_x = logo_x + logo_sz + data.s(16);
     draw_text(
@@ -4163,24 +4270,24 @@ fn lerp_color(a: COLORREF, b: COLORREF, t: f32) -> COLORREF {
     (bl << 16) | (g << 8) | r
 }
 
-/// Vẽ logo MKey thiết kế riêng (đỏ thẫm khắc âm V trên nền trắng bo góc) lên màu nền `bg`.
-unsafe fn draw_brand_logo_bitmap(hdc: HDC, x: i32, y: i32, size: u32, bg: COLORREF) {
-    let mut pixels = render_brand_logo_bgra(size);
-    let bg_r = (bg & 0xFF) as f32;
-    let bg_g = ((bg >> 8) & 0xFF) as f32;
-    let bg_b = ((bg >> 16) & 0xFF) as f32;
-
-    for px in pixels.chunks_exact_mut(4) {
-        let a = px[3] as f32 / 255.0;
-        let inv = 1.0 - a;
-        // render_brand_logo_bgra lưu BGRA premultiplied -> blend trực tiếp: src + bg * (1 - a)
-        px[0] = (px[0] as f32 + bg_b * inv).round().clamp(0.0, 255.0) as u8;
-        px[1] = (px[1] as f32 + bg_g * inv).round().clamp(0.0, 255.0) as u8;
-        px[2] = (px[2] as f32 + bg_r * inv).round().clamp(0.0, 255.0) as u8;
-        px[3] = 255;
+/// Vẽ logo MKey thiết kế riêng (đỏ thẫm khắc âm V trên nền trắng bo góc) lên màu nền `bg` (có bộ nhớ đệm).
+unsafe fn draw_brand_logo_bitmap(
+    hdc: HDC,
+    data: &mut WindowData,
+    x: i32,
+    y: i32,
+    size: u32,
+    bg: COLORREF,
+) {
+    let need_rebuild = match data.cached_logo {
+        Some((sz, _)) => sz != size,
+        None => true,
+    };
+    if need_rebuild {
+        data.cached_logo = Some((size, render_brand_logo_bgra(size)));
     }
-
-    blit_bgra32(hdc, x, y, size as i32, size as i32, &pixels);
+    let premul = &data.cached_logo.as_ref().unwrap().1;
+    blend_premultiplied_and_blit(hdc, x, y, size, premul, bg, &mut data.pixel_scratch);
 }
 
 unsafe fn draw_text(
@@ -4191,16 +4298,39 @@ unsafe fn draw_text(
     color: COLORREF,
     flags: u32,
 ) {
-    let wide = to_wide(text);
     let old_font = SelectObject(hdc, font as _);
     SetTextColor(hdc, color);
-    DrawTextW(
-        hdc,
-        wide.as_ptr(),
-        (wide.len() - 1) as i32,
-        &mut rc,
-        flags | DT_NOPREFIX,
-    );
+    // Dùng stack buffer cho chuỗi ngắn (hầu hết nhãn UI) để tránh cấp phát heap mỗi khung hình
+    let mut stack_buf = [0u16; 128];
+    let mut n = 0usize;
+    let mut overflow = false;
+    for unit in text.encode_utf16() {
+        if n < stack_buf.len() {
+            stack_buf[n] = unit;
+            n += 1;
+        } else {
+            overflow = true;
+            break;
+        }
+    }
+    if !overflow {
+        DrawTextW(
+            hdc,
+            stack_buf.as_ptr(),
+            n as i32,
+            &mut rc,
+            flags | DT_NOPREFIX,
+        );
+    } else {
+        let wide = to_wide(text);
+        DrawTextW(
+            hdc,
+            wide.as_ptr(),
+            (wide.len() - 1) as i32,
+            &mut rc,
+            flags | DT_NOPREFIX,
+        );
+    }
     SelectObject(hdc, old_font);
 }
 
@@ -4280,34 +4410,47 @@ fn apply_picker_rgb_live(state: &SharedState, target: ColorTarget, rgb: [u8; 3],
     state.notify_tray_update();
 }
 
-/// Vẽ phổ chọn Độ bão hòa (S) × Độ sáng (V) mượt 32-bit kèm con trỏ vòng tròn 2 lớp.
-unsafe fn draw_sv_spectrum(hdc: HDC, rc: RECT, hue: f32, sat: f32, val: f32) {
+/// Vẽ phổ chọn Độ bão hòa (S) × Độ sáng (V) mượt 32-bit (dùng cache theo sắc độ Hue để kéo mượt không tốn CPU).
+unsafe fn draw_sv_spectrum(hdc: HDC, data: &mut WindowData, rc: RECT, hue: f32, sat: f32, val: f32) {
     let w = (rc.right - rc.left).max(4) as usize;
     let h = (rc.bottom - rc.top).max(4) as usize;
-    let mut pixels = vec![0u8; w * h * 4];
+    let hue_key = (hue.rem_euclid(360.0) * 10.0).round() as i32;
 
-    let [hr, hg, hb] = hsv_to_rgb(hue, 1.0, 1.0);
-    let hrf = hr as f32;
-    let hgf = hg as f32;
-    let hbf = hb as f32;
+    let need_rebuild = match data.cached_sv {
+        Some((hk, cw, ch, _)) => hk != hue_key || cw != w as i32 || ch != h as i32,
+        None => true,
+    };
+    if need_rebuild {
+        let mut grad = vec![0u8; w * h * 4];
+        let [hr, hg, hb] = hsv_to_rgb(hue, 1.0, 1.0);
+        let hrf = hr as f32;
+        let hgf = hg as f32;
+        let hbf = hb as f32;
 
-    let inv_w = 1.0 / (w.saturating_sub(1).max(1) as f32);
-    let inv_h = 1.0 / (h.saturating_sub(1).max(1) as f32);
+        let inv_w = 1.0 / (w.saturating_sub(1).max(1) as f32);
+        let inv_h = 1.0 / (h.saturating_sub(1).max(1) as f32);
 
-    for py in 0..h {
-        let v = 1.0 - (py as f32 * inv_h);
-        for px in 0..w {
-            let s = px as f32 * inv_w;
-            let r = (255.0 + (hrf - 255.0) * s) * v;
-            let g = (255.0 + (hgf - 255.0) * s) * v;
-            let b = (255.0 + (hbf - 255.0) * s) * v;
-            let idx = (py * w + px) * 4;
-            pixels[idx] = b.round().clamp(0.0, 255.0) as u8;
-            pixels[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
-            pixels[idx + 2] = r.round().clamp(0.0, 255.0) as u8;
-            pixels[idx + 3] = 255;
+        for py in 0..h {
+            let v = 1.0 - (py as f32 * inv_h);
+            for px in 0..w {
+                let s = px as f32 * inv_w;
+                let r = (255.0 + (hrf - 255.0) * s) * v;
+                let g = (255.0 + (hgf - 255.0) * s) * v;
+                let b = (255.0 + (hbf - 255.0) * s) * v;
+                let idx = (py * w + px) * 4;
+                grad[idx] = b.round().clamp(0.0, 255.0) as u8;
+                grad[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
+                grad[idx + 2] = r.round().clamp(0.0, 255.0) as u8;
+                grad[idx + 3] = 255;
+            }
         }
+        data.cached_sv = Some((hue_key, w as i32, h as i32, grad));
     }
+
+    data.pixel_scratch.clear();
+    data.pixel_scratch
+        .extend_from_slice(&data.cached_sv.as_ref().unwrap().3);
+    let pixels = &mut data.pixel_scratch;
 
     // Con trỏ vòng tròn 2 lớp (viền đen ngoài + viền trắng trong) để rõ trên cả nền sáng lẫn tối
     let cx = sat.clamp(0.0, 1.0) * (w.saturating_sub(1) as f32);
@@ -4333,27 +4476,38 @@ unsafe fn draw_sv_spectrum(hdc: HDC, rc: RECT, hue: f32, sat: f32, val: f32) {
         }
     }
 
-    blit_bgra32(hdc, rc.left, rc.top, w as i32, h as i32, &pixels);
+    blit_bgra32(hdc, rc.left, rc.top, w as i32, h as i32, pixels);
 }
 
-/// Vẽ thanh trượt dải sắc độ (Hue 0°→360°) dọc kèm vạch chỉ vị trí sắc nét.
-unsafe fn draw_hue_bar(hdc: HDC, rc: RECT, hue: f32) {
+/// Vẽ thanh trượt dải sắc độ (Hue 0°→360°) dọc (dùng cache gradient, chỉ vẽ lại vạch chỉ vị trí).
+unsafe fn draw_hue_bar(hdc: HDC, data: &mut WindowData, rc: RECT, hue: f32) {
     let w = (rc.right - rc.left).max(4) as usize;
     let h = (rc.bottom - rc.top).max(4) as usize;
-    let mut pixels = vec![0u8; w * h * 4];
-    let inv_h = 1.0 / (h.saturating_sub(1).max(1) as f32);
-
-    for py in 0..h {
-        let hh = (py as f32 * inv_h) * 359.9;
-        let [r, g, b] = hsv_to_rgb(hh, 1.0, 1.0);
-        for px in 0..w {
-            let idx = (py * w + px) * 4;
-            pixels[idx] = b;
-            pixels[idx + 1] = g;
-            pixels[idx + 2] = r;
-            pixels[idx + 3] = 255;
+    let need_rebuild = match data.cached_hue {
+        Some((cw, ch, _)) => cw != w as i32 || ch != h as i32,
+        None => true,
+    };
+    if need_rebuild {
+        let mut grad = vec![0u8; w * h * 4];
+        let inv_h = 1.0 / (h.saturating_sub(1).max(1) as f32);
+        for py in 0..h {
+            let hh = (py as f32 * inv_h) * 359.9;
+            let [r, g, b] = hsv_to_rgb(hh, 1.0, 1.0);
+            for px in 0..w {
+                let idx = (py * w + px) * 4;
+                grad[idx] = b;
+                grad[idx + 1] = g;
+                grad[idx + 2] = r;
+                grad[idx + 3] = 255;
+            }
         }
+        data.cached_hue = Some((w as i32, h as i32, grad));
     }
+
+    data.pixel_scratch.clear();
+    data.pixel_scratch
+        .extend_from_slice(&data.cached_hue.as_ref().unwrap().2);
+    let pixels = &mut data.pixel_scratch;
 
     let cy = ((hue.rem_euclid(360.0) / 360.0) * (h.saturating_sub(1) as f32)).round() as i32;
     for dy in -2..=2 {
@@ -4370,7 +4524,7 @@ unsafe fn draw_hue_bar(hdc: HDC, rc: RECT, hue: f32) {
         }
     }
 
-    blit_bgra32(hdc, rc.left, rc.top, w as i32, h as i32, &pixels);
+    blit_bgra32(hdc, rc.left, rc.top, w as i32, h as i32, pixels);
 }
 
 /// Bảng chọn màu nội bộ đồng bộ Dark/Light với MKey, có mẫu chữ V & E trực tiếp trên cả nền tối & sáng.
@@ -4500,8 +4654,8 @@ unsafe fn draw_color_picker_overlay(
         let iy = brc.top + (prev_h - icon_sz as i32) / 2;
         let e_x = brc.right - data.s(12) - icon_sz as i32;
         let v_x = e_x - data.s(12) - icon_sz as i32;
-        draw_tray_preview_bitmap(hdc, v_x, iy, icon_sz, true, fill_rgb, border_rgb, bg_col);
-        draw_tray_preview_bitmap(hdc, e_x, iy, icon_sz, false, fill_rgb, border_rgb, bg_col);
+        draw_tray_preview_bitmap(hdc, data, v_x, iy, icon_sz, true, fill_rgb, border_rgb, bg_col);
+        draw_tray_preview_bitmap(hdc, data, e_x, iy, icon_sz, false, fill_rgb, border_rgb, bg_col);
     }
 
     // 3. Phổ màu 2D (SV) + thanh trượt sắc độ (Hue)
@@ -4534,7 +4688,7 @@ unsafe fn draw_color_picker_overlay(
         pal.surface_border,
         pal.surface_border,
     );
-    draw_sv_spectrum(hdc, sv_rc, cp.hue, cp.sat, cp.val);
+    draw_sv_spectrum(hdc, data, sv_rc, cp.hue, cp.sat, cp.val);
 
     draw_rounded_card(
         hdc,
@@ -4548,7 +4702,7 @@ unsafe fn draw_color_picker_overlay(
         pal.surface_border,
         pal.surface_border,
     );
-    draw_hue_bar(hdc, hue_rc, cp.hue);
+    draw_hue_bar(hdc, data, hue_rc, cp.hue);
 
     // 4. Hàng chấm màu chọn nhanh (gọn 1 hàng 12 chấm, có ô "Không viền" khi chỉnh viền)
     let sw_cy = spec_top + spec_h + data.s(24);

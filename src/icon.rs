@@ -123,9 +123,9 @@ pub fn rasterize_cropped_glyph_to_bgra(
         return out;
     }
 
-    // 2. Nếu có màu viền -> tạo mask giãn hình tròn bán kính 5px (tỷ lệ tối ưu ~1px ở icon 16-24px, giữ khe chữ E thoáng sắc nét)
+    // 2. Nếu có màu viền -> tạo mask giãn hình tròn bán kính 4px (tỷ lệ tối ưu cho canvas 96px)
     let has_border = border_rgb.is_some();
-    let rad: i32 = if has_border { 5 } else { 0 };
+    let rad: i32 = if has_border { 4 } else { 0 };
     let border_mask = if has_border {
         let mut mask = vec![0u8; hs * hs];
         let mut offsets = Vec::new();
@@ -281,7 +281,7 @@ pub unsafe fn render_tray_icon_bgra(
     fill_rgb: [u8; 3],
     border_rgb: Option<[u8; 3]>,
 ) -> Vec<u8> {
-    let hi_size: u32 = 128;
+    let hi_size: u32 = 96;
     let hi_i = hi_size as i32;
 
     let mut bmi: BITMAPINFO = zeroed();
@@ -319,7 +319,7 @@ pub unsafe fn render_tray_icon_bgra(
         DeleteObject(black_brush as _);
 
         let font_fam = to_wide("Segoe UI");
-        let font_h = -104;
+        let font_h = -78;
         let font = CreateFontW(
             font_h,
             0,

@@ -593,6 +593,16 @@ pub fn relaunch_as_admin() -> bool {
     }
 }
 
+/// Thu hồi các trang RAM vật lý dư thừa sau khi khởi tạo hoặc khi đóng cửa sổ cài đặt (giữ idle ~1-3 MB).
+#[cfg(windows)]
+pub fn trim_process_memory() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 /// Kiểm tra xem IME hệ thống (tiếng Nhật / Trung / Hàn) có đang mở không (port từ `OpenKey.cpp`).
 #[cfg(windows)]
 pub fn is_system_ime_open(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {

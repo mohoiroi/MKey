@@ -3,7 +3,7 @@
 **Bộ gõ tiếng Việt tối giản, hiệu năng cao cho Windows** , không phụ thuộc thư viện hay DLL ngoài.  
 
 
-![Version](https://img.shields.io/badge/version-v0.2.0-8E0000)
+![Version](https://img.shields.io/badge/version-v0.3.0-8E0000)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-18181B)
 ![License](https://img.shields.io/badge/license-MIT-22C55E)
 
@@ -11,7 +11,7 @@
 
 ## Tải về & Sử dụng nhanh (Portable)
 
-1. Tải bản mới nhất tại **[GitHub Releases](https://github.com/mohoiroi/MKey/releases/latest)** (`MKey-v0.2.0-win64-portable.zip` hoặc trực tiếp `MKey.exe`).
+1. Tải bản mới nhất tại **[GitHub Releases](https://github.com/mohoiroi/MKey/releases/latest)** (`MKey-v0.3.0-win64-portable.zip` hoặc trực tiếp `MKey.exe`).
 2. Giải nén và chạy trực tiếp `MKey.exe` (không cần cài đặt).
 3. Tệp `config.json` sẽ tự động được tạo và lưu **ngay bên cạnh `MKey.exe`** — thuận tiện mang theo hoặc sao lưu toàn bộ cấu hình.
 
@@ -43,7 +43,7 @@
 ### Giao diện & Tài nguyên
 - **Win32 GDI / DWM gốc**: Giao diện sạch gọn, hỗ trợ DPI cao (100%–200%), chủ đề **Hệ thống / Sáng / Tối**, bộ chuyển `[ Anh | Việt ]` trượt mượt theo thời gian thực.
 - **Biểu tượng khay hệ thống (`V` / `E`)**: Nền trong suốt 100%, bảng chọn màu nội bộ đồng bộ Dark/Light với **xem trực tiếp chữ `V` / `E` trên cả nền tối và nền sáng**, tùy chỉnh riêng **Màu chữ** và **Màu viền**.
-- **Siêu nhẹ**: ~5 MB RAM khi mở cửa sổ (~2 MB khi ẩn xuống khay hệ thống), đóng gói thành 1 tệp thực thi duy nhất `MKey.exe` đã nhúng sẵn biểu tượng đa độ phân giải (16→128 px).
+- **Siêu nhẹ**: Tái sử dụng bộ đệm GDI + tự thu hồi RAM Working Set khi ẩn xuống khay, chạy nền cực nhẹ (~1–3 MB RAM khi ẩn), đóng gói thành 1 tệp thực thi duy nhất `MKey.exe` đã nhúng sẵn biểu tượng đa độ phân giải (16→128 px).
 
 ---
 

@@ -76,6 +76,12 @@ impl VietEngine {
         self.reset();
     }
 
+    /// Cập nhật nhanh cờ Việt/Anh mà không cần clone lại toàn bộ `AppConfig` + macro map.
+    pub fn set_vietnamese_enabled(&mut self, enabled: bool) {
+        self.config.vietnamese_enabled = enabled;
+        self.reset();
+    }
+
     pub fn current_word(&self) -> String {
         self.rendered.iter().collect()
     }

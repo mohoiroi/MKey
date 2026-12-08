@@ -5,7 +5,7 @@ use crate::engine::tools::{apply_clipboard_action, ClipboardAction};
 use crate::icon::create_tray_icon;
 use crate::platform::updater::UpdateStatus;
 use crate::platform::{
-    get_foreground_exe_name, read_clipboard_text, to_wide, write_clipboard_text,
+    get_foreground_exe_name, read_clipboard_text, to_wide, trim_process_memory, write_clipboard_text,
 };
 use crate::state::{
     SharedState, WM_APP_OPEN_SETTINGS, WM_APP_QUIT, WM_APP_TRAY_NOTIFY_UPDATE, WM_APP_TRAY_UPDATE,
@@ -23,15 +23,17 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, IsDialogMessageW, PostQuitMessage,
-    RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, HICON, MF_CHECKED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
-    WNDCLASSW,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, IsDialogMessageW, KillTimer,
+    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, TrackPopupMenu,
+    TranslateMessage, HICON, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
 const WM_TRAY_CALLBACK: u32 = 0x8000 + 200;
 const TRAY_ICON_ID: u32 = 1;
+const TIMER_IDLE_TRIM: usize = 1;
+pub const WM_APP_SCHEDULE_TRIM: u32 = 0x8000 + 201;
 
 const MENU_TOGGLE_VIET: usize = 1001;
 const MENU_METHOD_BASE: usize = 1100;
@@ -133,6 +135,9 @@ pub fn run_tray_and_ui_loop(state: Arc<SharedState>, open_settings_on_start: boo
 
         if open_settings_on_start {
             ui::open_or_focus_settings(state.clone());
+        } else {
+            trim_process_memory();
+            SetTimer(hwnd, TIMER_IDLE_TRIM, 900, None);
         }
 
         let mut msg: MSG = zeroed();
@@ -207,6 +212,23 @@ unsafe extern "system" fn tray_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_TIMER => {
+            if wparam == TIMER_IDLE_TRIM {
+                KillTimer(hwnd, TIMER_IDLE_TRIM);
+                if TRAY_STATE
+                    .get()
+                    .is_some_and(|s| s.settings_hwnd.load(Ordering::SeqCst) == 0)
+                {
+                    trim_process_memory();
+                }
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_APP_SCHEDULE_TRIM => {
+            SetTimer(hwnd, TIMER_IDLE_TRIM, 400, None);
+            0
+        }
         WM_APP_TRAY_UPDATE => {
             if let Some(state) = TRAY_STATE.get() {
                 let (fill, border) = {
@@ -216,6 +238,9 @@ unsafe extern "system" fn tray_wnd_proc(
                 ensure_tray_icons_for_style(fill, border);
                 let nid = build_notify_data(hwnd, state);
                 Shell_NotifyIconW(NIM_MODIFY, &nid);
+                if state.settings_hwnd.load(Ordering::SeqCst) == 0 {
+                    trim_process_memory();
+                }
             }
             0
         }
