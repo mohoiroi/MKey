@@ -1,7 +1,7 @@
 # MKey
 
-**Bộ gõ tiếng Việt tối giản, hiệu năng cao cho Windows** — viết 100% bằng **Rust thuần & Win32 API**, không phụ thuộc thư viện hay DLL ngoài.  
-Phát triển bởi **Mohoiroi**.
+**Bộ gõ tiếng Việt tối giản, hiệu năng cao cho Windows** , không phụ thuộc thư viện hay DLL ngoài.  
+
 
 ![Version](https://img.shields.io/badge/version-v0.1.0-8E0000)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-18181B)
