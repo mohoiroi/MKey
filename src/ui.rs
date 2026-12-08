@@ -1,8 +1,7 @@
 #![cfg(windows)]
 
 use crate::config::{
-    rgb_label, rgb_to_colorref, AppConfig, CustomHotkey, InputMethod, MacroEntry, ThemeMode,
-    ToneStyle, TRAY_COLOR_PRESETS,
+    rgb_to_colorref, AppConfig, CustomHotkey, InputMethod, MacroEntry, ThemeMode, ToneStyle,
 };
 use crate::icon::{create_brand_icon, render_brand_logo_bgra, render_tray_icon_bgra};
 use crate::platform::{
@@ -115,9 +114,8 @@ enum UiAction {
     ToggleFixBrowser,
     ToggleFixChromium,
     SetThemeMode(ThemeMode),
-    SetTrayFillRgb([u8; 3]),
     PickCustomTrayFill,
-    SetTrayBorderRgb(Option<[u8; 3]>),
+    ClearTrayBorder,
     PickCustomTrayBorder,
     ToggleRunWithWindows,
     ToggleStartMinimized,
@@ -1351,19 +1349,13 @@ unsafe fn dispatch_action(hwnd: HWND, action: UiAction) {
                     ..UiEffect::none()
                 }
             }
-            UiAction::SetTrayFillRgb(rgb) => {
-                let mut cfg = data.state.config_snapshot();
-                cfg.tray_fill_rgb = Some(rgb);
-                data.state.apply_config(cfg);
-                UiEffect::repaint_only()
-            }
             UiAction::PickCustomTrayFill => UiEffect {
                 pick_tray_fill: true,
                 ..UiEffect::none()
             },
-            UiAction::SetTrayBorderRgb(opt) => {
+            UiAction::ClearTrayBorder => {
                 let mut cfg = data.state.config_snapshot();
-                cfg.tray_border_rgb = opt;
+                cfg.tray_border_rgb = None;
                 data.state.apply_config(cfg);
                 UiEffect::repaint_only()
             }
@@ -1610,7 +1602,7 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
 
     fill_rect(mem_dc, RECT { left: 0, top: 0, right: w, bottom: h }, pal.canvas_bg);
 
-    // 1. Header hiện đại (62px): chấm trạng thái 4x4 AA + tiêu đề chế độ + 2 thẻ chip kiểu gõ/phím tắt
+    // 1. Header thoáng gọn (62px): chấm trạng thái + tiêu đề chế độ + dòng thông tin phẳng không khung
     let header_h = data.s(62);
     let tab_h = data.s(36);
     fill_rect(
@@ -1631,7 +1623,7 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
     draw_aa_circle(
         mem_dc,
         pad + data.s(5),
-        data.s(21),
+        data.s(19),
         data.s(4) as f32,
         dot_color,
         pal.header_bg,
@@ -1641,52 +1633,28 @@ unsafe fn paint_window(screen_hdc: HDC, data: &mut WindowData) {
         header_status,
         RECT {
             left: pad + data.s(17),
-            top: data.s(9),
+            top: data.s(8),
             right: w - data.s(172),
-            bottom: data.s(32),
+            bottom: data.s(30),
         },
         data.fonts.title,
         pal.text_primary,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
-    // 2 thẻ chip thông số nhỏ gọn bên dưới trạng thái (Kiểu gõ · Phím chuyển)
-    let chip_y = data.s(36);
-    let chip_h = data.s(19);
-    let m_label = cfg.input_method.label();
-    let m_w = data.s((m_label.chars().count() as i32 * 6 + 18).max(46));
-    let m_rc = RECT {
-        left: pad + data.s(17),
-        top: chip_y,
-        right: (pad + data.s(17) + m_w).min(w - data.s(250)),
-        bottom: chip_y + chip_h,
-    };
-    draw_rounded_card(mem_dc, m_rc, data.s(5), pal.surface_bg, pal.surface_border);
+    let sub = format!("{}  ·  {}", cfg.input_method.label(), cfg.hotkey.label());
     draw_text(
         mem_dc,
-        m_label,
-        m_rc,
+        &sub,
+        RECT {
+            left: pad + data.s(17),
+            top: data.s(37),
+            right: w - data.s(172),
+            bottom: data.s(54),
+        },
         data.fonts.caption,
         pal.text_secondary,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-    );
-
-    let hk_label = cfg.hotkey.label();
-    let hk_w = data.s((hk_label.chars().count() as i32 * 6 + 18).max(48));
-    let hk_rc = RECT {
-        left: m_rc.right + data.s(6),
-        top: chip_y,
-        right: (m_rc.right + data.s(6) + hk_w).min(w - data.s(172)),
-        bottom: chip_y + chip_h,
-    };
-    draw_rounded_card(mem_dc, hk_rc, data.s(5), pal.surface_bg, pal.surface_border);
-    draw_text(
-        mem_dc,
-        &hk_label,
-        hk_rc,
-        data.fonts.caption,
-        pal.text_secondary,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
     draw_header_language_switcher(
@@ -2662,7 +2630,7 @@ unsafe fn draw_utilities_tab(
     draw_section_label(hdc, data, pal, x, s2_y, cw, "Giao diện & Hệ thống");
     let g2_top = s2_y + data.s(22);
     let theme_h = data.s(48);
-    let tray_palette_h = data.s(92);
+    let tray_palette_h = data.s(48);
     let sys_row_h = data.s(54);
     let g2 = RECT {
         left: x,
@@ -2812,8 +2780,9 @@ unsafe fn draw_utilities_tab(
     g3.bottom - y
 }
 
-/// Khối tùy chỉnh màu biểu tượng khay gọn gàng trên 2 dòng (Màu trong + Màu viền)
-/// với đầy đủ 13 màu gợi ý + nút `+` chọn màu RGB tự do và ô xem trước `V / E`.
+/// Hàng chỉnh màu biểu tượng khay siêu gọn (1 hàng duy nhất 48px):
+/// `[ Biểu tượng khay ]   [ ● Màu trong ]  [ ● Màu viền ] [×]     [ V  E ]`
+/// Bấm trực tiếp vào từng nút màu để mở bảng 16.7 triệu màu RGB gốc của Windows.
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_tray_style_block(
     hdc: HDC,
@@ -2825,28 +2794,150 @@ unsafe fn draw_tray_style_block(
     fill_rgb: [u8; 3],
     border_rgb: Option<[u8; 3]>,
 ) {
-    // Dòng tiêu đề mảnh + ô xem trước V / E trực tiếp
+    let row_h = data.s(46);
+    let cy = y + row_h / 2;
+    let label_w = data.s(104);
+
     draw_text(
         hdc,
         "Biểu tượng khay",
-        RECT { left: x, top: y + data.s(2), right: x + data.s(180), bottom: y + data.s(24) },
+        RECT { left: x, top: y, right: x + label_w, bottom: y + row_h },
         data.fonts.body_bold,
         pal.text_primary,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
 
+    let btn_h = data.s(28);
+    let btn_top = cy - btn_h / 2;
+    let btn_bot = btn_top + btn_h;
+    let dot_r = data.s(6) as f32 + 0.5;
+
+    // 1. Nút chọn Màu trong (mở bảng màu RGB đầy đủ)
+    let fill_rc = RECT {
+        left: x + label_w + data.s(8),
+        top: btn_top,
+        right: x + label_w + data.s(106),
+        bottom: btn_bot,
+    };
+    let f_idx = data.hits.len();
+    let f_hov = data.hovered_idx == Some(f_idx);
+    let f_bg = if f_hov { pal.row_hover } else { pal.track_bg };
+    draw_rounded_card(hdc, fill_rc, data.s(7), f_bg, pal.surface_border);
+    draw_aa_color_swatch(
+        hdc,
+        fill_rc.left + data.s(14),
+        cy,
+        dot_r,
+        rgb_to_colorref(fill_rgb),
+        pal.surface_border,
+        pal.text_primary,
+        pal.text_muted,
+        f_bg,
+        false,
+        false,
+    );
+    draw_text(
+        hdc,
+        "Màu trong",
+        RECT { left: fill_rc.left + data.s(27), top: fill_rc.top, right: fill_rc.right - data.s(6), bottom: fill_rc.bottom },
+        data.fonts.caption,
+        pal.text_primary,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+    data.hits.push(HitRegion {
+        rect: fill_rc,
+        action: UiAction::PickCustomTrayFill,
+    });
+
+    // 2. Nút chọn Màu viền (mở bảng màu RGB đầy đủ)
+    let border_rc = RECT {
+        left: fill_rc.right + data.s(8),
+        top: btn_top,
+        right: fill_rc.right + data.s(8) + data.s(92),
+        bottom: btn_bot,
+    };
+    let b_idx = data.hits.len();
+    let b_hov = data.hovered_idx == Some(b_idx);
+    let b_bg = if b_hov { pal.row_hover } else { pal.track_bg };
+    draw_rounded_card(hdc, border_rc, data.s(7), b_bg, pal.surface_border);
+    if let Some(brgb) = border_rgb {
+        draw_aa_color_swatch(
+            hdc,
+            border_rc.left + data.s(14),
+            cy,
+            dot_r,
+            rgb_to_colorref(brgb),
+            pal.surface_border,
+            pal.text_primary,
+            pal.text_muted,
+            b_bg,
+            false,
+            false,
+        );
+    } else {
+        draw_aa_none_swatch(
+            hdc,
+            border_rc.left + data.s(14),
+            cy,
+            dot_r,
+            b_bg,
+            pal.surface_border,
+            pal.danger_fg,
+            pal.text_primary,
+            pal.text_muted,
+            b_bg,
+            false,
+            false,
+        );
+    }
+    draw_text(
+        hdc,
+        "Màu viền",
+        RECT { left: border_rc.left + data.s(27), top: border_rc.top, right: border_rc.right - data.s(6), bottom: border_rc.bottom },
+        data.fonts.caption,
+        pal.text_primary,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+    data.hits.push(HitRegion {
+        rect: border_rc,
+        action: UiAction::PickCustomTrayBorder,
+    });
+
+    // Nút nhỏ bỏ viền (chỉ hiện khi đang có viền)
+    if border_rgb.is_some() {
+        let clr_rc = RECT {
+            left: border_rc.right + data.s(5),
+            top: btn_top,
+            right: border_rc.right + data.s(5) + data.s(26),
+            bottom: btn_bot,
+        };
+        draw_button(
+            hdc,
+            data,
+            clr_rc,
+            "×",
+            pal.track_bg,
+            pal.danger_hover,
+            pal.surface_border,
+            pal.text_secondary,
+            UiAction::ClearTrayBorder,
+        );
+    }
+
+    // 3. Ô xem trước trực tiếp V / E gọn gàng sát mép phải
     let prev_box = RECT {
         left: x + w - data.s(58),
-        top: y + data.s(1),
+        top: btn_top + data.s(1),
         right: x + w,
-        bottom: y + data.s(25),
+        bottom: btn_bot - data.s(1),
     };
     draw_rounded_card(hdc, prev_box, data.s(6), pal.track_bg, pal.surface_border);
     let icon_sz = data.s(16) as u32;
+    let py = (prev_box.top + prev_box.bottom - icon_sz as i32) / 2;
     draw_tray_preview_bitmap(
         hdc,
         prev_box.left + data.s(8),
-        prev_box.top + data.s(4),
+        py,
         icon_sz,
         true,
         fill_rgb,
@@ -2856,199 +2947,12 @@ unsafe fn draw_tray_style_block(
     draw_tray_preview_bitmap(
         hdc,
         prev_box.left + data.s(33),
-        prev_box.top + data.s(4),
+        py,
         icon_sz,
         false,
         fill_rgb,
         border_rgb,
         pal.track_bg,
-    );
-
-    let label_w = data.s(64);
-    let r = data.s(6) as f32 + 0.5;
-    let hit_r = data.s(9);
-
-    // 1. Dòng gọn Màu trong: [Màu trong] [13 chấm màu] [+] [Tên/Hex]
-    let r1_cy = y + data.s(43);
-    draw_text(
-        hdc,
-        "Màu trong",
-        RECT { left: x, top: r1_cy - data.s(11), right: x + label_w, bottom: r1_cy + data.s(11) },
-        data.fonts.caption,
-        pal.text_secondary,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-
-    let step_f = data.s(21);
-    let mut sx = x + label_w + data.s(10);
-    let mut fill_is_preset = false;
-
-    for &(_, rgb) in TRAY_COLOR_PRESETS {
-        let rc = RECT {
-            left: sx - hit_r,
-            top: r1_cy - hit_r,
-            right: sx + hit_r,
-            bottom: r1_cy + hit_r,
-        };
-        let idx = data.hits.len();
-        let hovered = data.hovered_idx == Some(idx);
-        let is_sel = fill_rgb == rgb;
-        if is_sel {
-            fill_is_preset = true;
-        }
-        draw_aa_color_swatch(
-            hdc,
-            sx,
-            r1_cy,
-            r,
-            rgb_to_colorref(rgb),
-            pal.surface_border,
-            pal.text_primary,
-            pal.text_muted,
-            pal.surface_bg,
-            is_sel,
-            hovered,
-        );
-        data.hits.push(HitRegion {
-            rect: rc,
-            action: UiAction::SetTrayFillRgb(rgb),
-        });
-        sx += step_f;
-    }
-
-    let custom_fill_rc = RECT {
-        left: sx - data.s(3),
-        top: r1_cy - data.s(10),
-        right: sx - data.s(3) + data.s(28),
-        bottom: r1_cy + data.s(10),
-    };
-    draw_button(
-        hdc,
-        data,
-        custom_fill_rc,
-        "+",
-        if !fill_is_preset { pal.selected_bg } else { pal.track_bg },
-        pal.row_hover,
-        if !fill_is_preset { pal.selected_border } else { pal.surface_border },
-        if !fill_is_preset { pal.selected_fg } else { pal.text_secondary },
-        UiAction::PickCustomTrayFill,
-    );
-    let fill_lbl = rgb_label(fill_rgb);
-    draw_text(
-        hdc,
-        &fill_lbl,
-        RECT { left: custom_fill_rc.right + data.s(4), top: r1_cy - data.s(10), right: x + w, bottom: r1_cy + data.s(10) },
-        data.fonts.caption,
-        pal.text_muted,
-        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-    );
-
-    // 2. Dòng gọn Màu viền: [Màu viền] [Không] [13 chấm màu] [+] [Tên/Hex]
-    let r2_cy = y + data.s(74);
-    draw_text(
-        hdc,
-        "Màu viền",
-        RECT { left: x, top: r2_cy - data.s(11), right: x + label_w, bottom: r2_cy + data.s(11) },
-        data.fonts.caption,
-        pal.text_secondary,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-
-    let step_b = data.s(20);
-    let mut bx = x + label_w + data.s(10);
-
-    {
-        let rc = RECT {
-            left: bx - hit_r,
-            top: r2_cy - hit_r,
-            right: bx + hit_r,
-            bottom: r2_cy + hit_r,
-        };
-        let idx = data.hits.len();
-        let hovered = data.hovered_idx == Some(idx);
-        let is_sel = border_rgb.is_none();
-        draw_aa_none_swatch(
-            hdc,
-            bx,
-            r2_cy,
-            r,
-            pal.track_bg,
-            pal.surface_border,
-            pal.danger_fg,
-            pal.text_primary,
-            pal.text_muted,
-            pal.surface_bg,
-            is_sel,
-            hovered,
-        );
-        data.hits.push(HitRegion {
-            rect: rc,
-            action: UiAction::SetTrayBorderRgb(None),
-        });
-        bx += step_b;
-    }
-
-    let mut border_is_preset = border_rgb.is_none();
-    for &(_, rgb) in TRAY_COLOR_PRESETS {
-        let rc = RECT {
-            left: bx - hit_r,
-            top: r2_cy - hit_r,
-            right: bx + hit_r,
-            bottom: r2_cy + hit_r,
-        };
-        let idx = data.hits.len();
-        let hovered = data.hovered_idx == Some(idx);
-        let is_sel = border_rgb == Some(rgb);
-        if is_sel {
-            border_is_preset = true;
-        }
-        draw_aa_color_swatch(
-            hdc,
-            bx,
-            r2_cy,
-            r,
-            rgb_to_colorref(rgb),
-            pal.surface_border,
-            pal.text_primary,
-            pal.text_muted,
-            pal.surface_bg,
-            is_sel,
-            hovered,
-        );
-        data.hits.push(HitRegion {
-            rect: rc,
-            action: UiAction::SetTrayBorderRgb(Some(rgb)),
-        });
-        bx += step_b;
-    }
-
-    let custom_border_rc = RECT {
-        left: bx - data.s(3),
-        top: r2_cy - data.s(10),
-        right: bx - data.s(3) + data.s(28),
-        bottom: r2_cy + data.s(10),
-    };
-    draw_button(
-        hdc,
-        data,
-        custom_border_rc,
-        "+",
-        if !border_is_preset { pal.selected_bg } else { pal.track_bg },
-        pal.row_hover,
-        if !border_is_preset { pal.selected_border } else { pal.surface_border },
-        if !border_is_preset { pal.selected_fg } else { pal.text_secondary },
-        UiAction::PickCustomTrayBorder,
-    );
-    let border_lbl = border_rgb
-        .map(rgb_label)
-        .unwrap_or_else(|| "Không".to_string());
-    draw_text(
-        hdc,
-        &border_lbl,
-        RECT { left: custom_border_rc.right + data.s(4), top: r2_cy - data.s(10), right: x + w, bottom: r2_cy + data.s(10) },
-        data.fonts.caption,
-        pal.text_muted,
-        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 }
 
