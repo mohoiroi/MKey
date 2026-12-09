@@ -1,6 +1,6 @@
 [package]
 name = "mkey"
-version = "1.3.1"
+version = "1.3.2"
 edition = "2021"
 description = "MKey — Bộ gõ tiếng Việt tối giản, hiệu năng cao cho Windows (Phát triển bởi Mohoiroi)"
 
