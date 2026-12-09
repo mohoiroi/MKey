@@ -18,11 +18,32 @@ const CHROMIUM_BROWSERS: &[&str] = &[
     "vivaldi.exe",
 ];
 
+const BROWSER_OR_EXCEL_APPS: &[&str] = &[
+    "chrome.exe",
+    "msedge.exe",
+    "brave.exe",
+    "coccoc.exe",
+    "browser.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "firefox.exe",
+    "excel.exe",
+];
+
 pub fn is_chromium_browser(exe_name: Option<&str>) -> bool {
     let Some(name) = exe_name else {
         return false;
     };
     CHROMIUM_BROWSERS.iter().any(|&b| b.eq_ignore_ascii_case(name))
+}
+
+pub fn is_browser_or_excel(exe_name: Option<&str>) -> bool {
+    let Some(name) = exe_name else {
+        return false;
+    };
+    BROWSER_OR_EXCEL_APPS
+        .iter()
+        .any(|&b| b.eq_ignore_ascii_case(name))
 }
 
 /// Gửi phím mặt nạ rỗng (`0xE8`, gắn `MKEY_EXTRA_INFO`) để ngăn Windows mở Start Menu
@@ -34,8 +55,9 @@ pub fn send_hotkey_mask_key() {
     }
 }
 
-/// Gửi `backspaces` phím Backspace và chuỗi ký tự Unicode `text` tới ứng dụng đang focus
-/// theo đúng kỹ thuật từng bước (`vSendKeyStepByStep`) và sửa lỗi autocomplete của OpenKey.
+/// Gửi toàn bộ chuỗi `[fix autocomplete nếu là trình duyệt/Excel] + [backspaces] + [Unicode UTF-16]`
+/// trong **MỘT lệnh `SendInput` nguyên tử duy nhất** để Windows không bao giờ chèn xen phím gõ nhanh
+/// của người dùng vào giữa Backspace và ký tự thay thế (khắc phục triệt để lỗi lặp từ / loạn dấu).
 pub fn send_replacement(
     mut backspaces: usize,
     text: &str,
@@ -43,59 +65,54 @@ pub fn send_replacement(
     fix_chromium_browser: bool,
     active_exe: Option<&str>,
 ) {
-    // Cơ chế phá autocomplete thanh địa chỉ trình duyệt / Excel từ `OpenKey.cpp`
-    if backspaces > 0 && fix_recommend_browser {
+    let utf16_len = text.encode_utf16().count();
+    let mut inputs: Vec<INPUT> = Vec::with_capacity((backspaces + utf16_len + 4) * 2);
+
+    // Chỉ áp dụng cơ chế phá autocomplete cho trình duyệt / Excel (không bơm 0x202F vào Notepad, Chat, IDE, Terminal...)
+    if backspaces > 0 && fix_recommend_browser && is_browser_or_excel(active_exe) {
         if fix_chromium_browser && is_chromium_browser(active_exe) {
-            // Chế độ Chromium của OpenKey: gửi Shift + Left để bôi đen ký tự cuối & hủy gợi ý
-            send_shift_left();
+            // Chế độ Chromium: gửi Shift + Left để bôi đen ký tự cuối & hủy gợi ý
+            push_shift_left(&mut inputs);
             if backspaces == 1 {
                 backspaces = 0;
             }
         } else {
             // Chèn ký tự rỗng 0x202F rồi tăng thêm 1 Backspace để xóa sạch phần gợi ý autocomplete
-            send_unicode_unit(0x202F);
+            push_unicode_unit(&mut inputs, 0x202F);
             backspaces += 1;
         }
     }
 
-    // 1. Gửi từng phím Backspace (từng cặp down+up riêng để tương thích tốt nhất với Electron/Browser/Office)
+    // 1. Thêm toàn bộ phím Backspace vào cùng batch nguyên tử
     for _ in 0..backspaces {
-        let pair = [make_vk_input(VK_BACK, false, 0), make_vk_input(VK_BACK, true, 0)];
+        inputs.push(make_vk_input(VK_BACK, false, 0));
+        inputs.push(make_vk_input(VK_BACK, true, 0));
+    }
+
+    // 2. Thêm toàn bộ UTF-16 code unit bằng KEYEVENTF_UNICODE vào cùng batch nguyên tử
+    for unit in text.encode_utf16() {
+        push_unicode_unit(&mut inputs, unit);
+    }
+
+    if !inputs.is_empty() {
         unsafe {
-            SendInput(2, pair.as_ptr(), size_of::<INPUT>() as i32);
+            SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
         }
     }
-
-    // 2. Gửi từng UTF-16 code unit bằng KEYEVENTF_UNICODE
-    for unit in text.encode_utf16() {
-        send_unicode_unit(unit);
-    }
 }
 
-fn send_unicode_unit(code_unit: u16) {
-    let pair = [
-        make_unicode_input(code_unit, false),
-        make_unicode_input(code_unit, true),
-    ];
-    unsafe {
-        SendInput(2, pair.as_ptr(), size_of::<INPUT>() as i32);
-    }
+#[inline]
+fn push_unicode_unit(inputs: &mut Vec<INPUT>, code_unit: u16) {
+    inputs.push(make_unicode_input(code_unit, false));
+    inputs.push(make_unicode_input(code_unit, true));
 }
 
-fn send_shift_left() {
-    unsafe {
-        let shift_down = make_vk_input(VK_LSHIFT, false, 0);
-        SendInput(1, &shift_down, size_of::<INPUT>() as i32);
-
-        let left_pair = [
-            make_vk_input(VK_LEFT, false, KEYEVENTF_EXTENDEDKEY),
-            make_vk_input(VK_LEFT, true, KEYEVENTF_EXTENDEDKEY),
-        ];
-        SendInput(2, left_pair.as_ptr(), size_of::<INPUT>() as i32);
-
-        let shift_up = make_vk_input(VK_LSHIFT, true, 0);
-        SendInput(1, &shift_up, size_of::<INPUT>() as i32);
-    }
+#[inline]
+fn push_shift_left(inputs: &mut Vec<INPUT>) {
+    inputs.push(make_vk_input(VK_LSHIFT, false, 0));
+    inputs.push(make_vk_input(VK_LEFT, false, KEYEVENTF_EXTENDEDKEY));
+    inputs.push(make_vk_input(VK_LEFT, true, KEYEVENTF_EXTENDEDKEY));
+    inputs.push(make_vk_input(VK_LSHIFT, true, 0));
 }
 
 fn make_vk_input(vk: u16, key_up: bool, extra_flags: u32) -> INPUT {

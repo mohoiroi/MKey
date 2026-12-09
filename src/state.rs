@@ -146,8 +146,17 @@ impl SharedState {
         self.set_vietnamese_inner(enabled, active_exe, false)
     }
 
+    fn save_config_async(cfg: AppConfig) {
+        let _ = std::thread::Builder::new()
+            .name("mkey-cfg-save".into())
+            .spawn(move || {
+                let _ = cfg.save();
+            });
+    }
+
     fn set_vietnamese_inner(&self, enabled: bool, active_exe: Option<&str>, from_hotkey: bool) -> bool {
         let should_play_sound;
+        let to_save;
         {
             let mut cfg = self.config.write();
             if cfg.vietnamese_enabled == enabled {
@@ -168,8 +177,9 @@ impl SharedState {
                 }
             }
             self.engine.lock().set_vietnamese_enabled(enabled);
-            let _ = cfg.save();
+            to_save = cfg.clone();
         }
+        Self::save_config_async(to_save);
         #[cfg(windows)]
         if should_play_sound {
             crate::platform::play_switch_sound(enabled);
@@ -195,6 +205,7 @@ impl SharedState {
         let switch_target = self.smart_switch.lock().on_app_switch(exe_name, current_viet);
 
         let mut changed_lang = false;
+        let mut to_save: Option<AppConfig> = None;
 
         {
             let mut cfg = self.config.write();
@@ -207,8 +218,11 @@ impl SharedState {
             } else {
                 // Ứng dụng mới vừa được ghi nhận vào bản đồ Smart Switch
                 cfg.app_language_map = self.smart_switch.lock().snapshot();
-                let _ = cfg.save();
+                to_save = Some(cfg.clone());
             }
+        }
+        if let Some(cfg) = to_save {
+            Self::save_config_async(cfg);
         }
 
         if changed_lang {

@@ -603,11 +603,17 @@ pub fn trim_process_memory() {
     }
 }
 
-/// Kiểm tra xem IME hệ thống (tiếng Nhật / Trung / Hàn) có đang mở không (port từ `OpenKey.cpp`).
+/// Kiểm tra xem IME hệ thống (tiếng Nhật / Trung / Hàn) có đang mở không.
+/// - Nhánh nhanh: kiểm tra `GetKeyboardLayout` trước — nếu là bàn phím Anh/Việt/châu Âu thì trả `false`
+///   ngay lập tức mà **không gửi IPC sang tiến trình khác** (tránh nghẽn `WH_KEYBOARD_LL` khi gõ nhanh).
+/// - Khi đúng là layout CJK mới hỏi `WM_IME_CONTROL` qua `SendMessageTimeoutW` giới hạn tối đa 15ms.
 #[cfg(windows)]
 pub fn is_system_ime_open(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     use windows_sys::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_IME_CONTROL};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowThreadProcessId, SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_IME_CONTROL,
+    };
 
     const IMC_GETOPENSTATUS: usize = 0x0005;
 
@@ -615,11 +621,29 @@ pub fn is_system_ime_open(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
         if hwnd.is_null() {
             return false;
         }
+        let tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+        let hkl = GetKeyboardLayout(tid) as usize;
+        let primary_lang = (hkl & 0x03FF) as u16;
+        // Chỉ CJK mới có IME hệ thống: 0x04 = Chinese, 0x11 = Japanese, 0x12 = Korean
+        if !matches!(primary_lang, 0x04 | 0x11 | 0x12) {
+            return false;
+        }
+
         let ime_wnd = ImmGetDefaultIMEWnd(hwnd);
         if ime_wnd.is_null() {
             return false;
         }
-        SendMessageW(ime_wnd, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0) != 0
+        let mut res: usize = 0;
+        let ok = SendMessageTimeoutW(
+            ime_wnd,
+            WM_IME_CONTROL,
+            IMC_GETOPENSTATUS,
+            0,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            15,
+            &mut res,
+        );
+        ok != 0 && res != 0
     }
 }
 

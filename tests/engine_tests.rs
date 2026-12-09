@@ -706,3 +706,23 @@ fn clipboard_text_tools_and_charset_conversion() {
         "Tiếng Việt đẹp"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn browser_autocomplete_fix_only_targets_browsers_and_excel() {
+    use mkey::platform::sender::{is_browser_or_excel, is_chromium_browser};
+
+    assert!(is_browser_or_excel(Some("chrome.exe")));
+    assert!(is_browser_or_excel(Some("msedge.exe")));
+    assert!(is_browser_or_excel(Some("firefox.exe")));
+    assert!(is_browser_or_excel(Some("EXCEL.EXE")));
+    assert!(is_chromium_browser(Some("brave.exe")));
+
+    // Không được bơm ký tự 0x202F vào trình soạn thảo / ứng dụng chat / terminal
+    assert!(!is_browser_or_excel(Some("notepad.exe")));
+    assert!(!is_browser_or_excel(Some("Code.exe")));
+    assert!(!is_browser_or_excel(Some("Zalo.exe")));
+    assert!(!is_browser_or_excel(Some("Discord.exe")));
+    assert!(!is_browser_or_excel(Some("WindowsTerminal.exe")));
+    assert!(!is_browser_or_excel(None));
+}

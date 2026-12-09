@@ -28,6 +28,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 static GLOBAL_STATE: OnceLock<Arc<SharedState>> = OnceLock::new();
 static LAST_HWND: AtomicIsize = AtomicIsize::new(0);
+static LAST_EXE: parking_lot::RwLock<Option<String>> = parking_lot::RwLock::new(None);
+
+fn set_cached_exe(exe: Option<String>) {
+    *LAST_EXE.write() = exe;
+}
+
+fn get_cached_exe() -> Option<String> {
+    LAST_EXE.read().clone()
+}
 
 // Trạng thái theo dõi phím bổ trợ cho tổ hợp thuần modifier (VD: Ctrl+Shift, Alt+Shift, Ctrl+Alt)
 static CTRL_DOWN: AtomicBool = AtomicBool::new(false);
@@ -64,7 +73,12 @@ pub fn spawn_hook_thread(state: Arc<SharedState>) {
             if !kb_hook.is_null() {
                 state.hook_active.store(true, Ordering::SeqCst);
                 // Ghi nhận ngay ứng dụng đang focus lúc khởi động cho Smart Switch Key
+                let fg = GetForegroundWindow();
+                if !fg.is_null() {
+                    LAST_HWND.store(fg as isize, Ordering::SeqCst);
+                }
                 if let Some(exe) = get_foreground_exe_name() {
+                    set_cached_exe(Some(exe.clone()));
                     state.handle_app_switch(&exe);
                 }
                 state.notify_ui_refresh();
@@ -108,8 +122,10 @@ unsafe extern "system" fn win_event_proc(
             LAST_HWND.store(target_hwnd as isize, Ordering::SeqCst);
         }
         if let Some(exe) = get_exe_name_from_hwnd(target_hwnd).or_else(get_foreground_exe_name) {
+            set_cached_exe(Some(exe.clone()));
             state.handle_app_switch(&exe);
         } else {
+            set_cached_exe(None);
             state.engine.lock().reset();
         }
     }
@@ -126,7 +142,10 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 let fg_val = fg_hwnd as isize;
                 if fg_val != 0 && LAST_HWND.swap(fg_val, Ordering::SeqCst) != fg_val {
                     if let Some(exe) = get_exe_name_from_hwnd(fg_hwnd) {
+                        set_cached_exe(Some(exe.clone()));
                         state.handle_app_switch(&exe);
+                    } else {
+                        set_cached_exe(None);
                     }
                 }
             }
@@ -188,8 +207,10 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     let prev_fg = LAST_HWND.swap(fg_val, Ordering::SeqCst);
     if fg_val != 0 && fg_val != prev_fg {
         if let Some(exe) = get_exe_name_from_hwnd(fg_hwnd) {
+            set_cached_exe(Some(exe.clone()));
             state.handle_app_switch(&exe);
         } else {
+            set_cached_exe(None);
             state.engine.lock().reset();
         }
     }
@@ -319,8 +340,8 @@ unsafe fn execute_action(
                 let cfg = state.config.read();
                 (cfg.fix_recommend_browser, cfg.fix_chromium_browser)
             };
-            let exe = if fix_browser && fix_chromium {
-                get_foreground_exe_name()
+            let exe = if fix_browser {
+                get_cached_exe()
             } else {
                 None
             };
