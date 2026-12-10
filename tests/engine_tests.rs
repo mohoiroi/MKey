@@ -726,3 +726,22 @@ fn browser_autocomplete_fix_only_targets_browsers_and_excel() {
     assert!(!is_browser_or_excel(Some("WindowsTerminal.exe")));
     assert!(!is_browser_or_excel(None));
 }
+
+#[test]
+fn double_r_after_lo_undoes_to_lor_and_lora() {
+    let mut cfg = telex_config();
+    cfg.input_method = InputMethod::SimpleTelex1;
+    let mut engine = VietEngine::new(cfg);
+
+    // l -> o -> r = lỏ, gõ thêm r -> hoàn tác thành "lor", gõ thêm a -> "lora"
+    assert_eq!(simulate_typing(&mut engine, "lorra"), "lora");
+
+    #[cfg(windows)]
+    {
+        use mkey::platform::sender::is_adobe_app;
+        assert!(is_adobe_app(Some("Illustrator.exe")));
+        assert!(is_adobe_app(Some("Photoshop.exe")));
+        assert!(!is_adobe_app(Some("chrome.exe")));
+        assert!(!is_adobe_app(Some("notepad.exe")));
+    }
+}

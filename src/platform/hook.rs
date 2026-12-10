@@ -340,11 +340,7 @@ unsafe fn execute_action(
                 let cfg = state.config.read();
                 (cfg.fix_recommend_browser, cfg.fix_chromium_browser)
             };
-            let exe = if fix_browser {
-                get_cached_exe()
-            } else {
-                None
-            };
+            let exe = get_cached_exe();
             send_replacement(backspaces, &text, fix_browser, fix_chromium, exe.as_deref());
             1
         }

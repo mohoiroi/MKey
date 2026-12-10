@@ -30,6 +30,19 @@ const BROWSER_OR_EXCEL_APPS: &[&str] = &[
     "excel.exe",
 ];
 
+/// Nhóm phần mềm Adobe (OWL/Drover UI) dễ lặp/nuốt ký tự `VK_PACKET` nếu gộp nhiều
+/// `KEYEVENTF_UNICODE` trong cùng 1 lệnh `SendInput` (VD: `"or"` bị nhân đôi thành `"oo"`).
+const ADOBE_APPS: &[&str] = &[
+    "illustrator.exe",
+    "photoshop.exe",
+    "indesign.exe",
+    "afterfx.exe",
+    "adobe premiere pro.exe",
+    "acrobat.exe",
+    "dreamweaver.exe",
+    "animate.exe",
+];
+
 pub fn is_chromium_browser(exe_name: Option<&str>) -> bool {
     let Some(name) = exe_name else {
         return false;
@@ -44,6 +57,13 @@ pub fn is_browser_or_excel(exe_name: Option<&str>) -> bool {
     BROWSER_OR_EXCEL_APPS
         .iter()
         .any(|&b| b.eq_ignore_ascii_case(name))
+}
+
+pub fn is_adobe_app(exe_name: Option<&str>) -> bool {
+    let Some(name) = exe_name else {
+        return false;
+    };
+    ADOBE_APPS.iter().any(|&a| a.eq_ignore_ascii_case(name))
 }
 
 /// Gửi phím mặt nạ rỗng (`0xE8`, gắn `MKEY_EXTRA_INFO`) để ngăn Windows mở Start Menu
@@ -65,6 +85,32 @@ pub fn send_replacement(
     fix_chromium_browser: bool,
     active_exe: Option<&str>,
 ) {
+    // Nhánh tương thích riêng cho Adobe (Illustrator/Photoshop...): gửi từng cặp phím kèm nghỉ 1ms
+    // để vòng lặp OWL/Drover kịp giải mã từng `VK_PACKET`, tránh lặp ký tự (VD: "lỏ"+"r" -> "loo").
+    if is_adobe_app(active_exe) {
+        for _ in 0..backspaces {
+            let pair = [make_vk_input(VK_BACK, false, 0), make_vk_input(VK_BACK, true, 0)];
+            unsafe {
+                SendInput(2, pair.as_ptr(), size_of::<INPUT>() as i32);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut units = text.encode_utf16().peekable();
+        while let Some(unit) = units.next() {
+            let pair = [
+                make_unicode_input(unit, false),
+                make_unicode_input(unit, true),
+            ];
+            unsafe {
+                SendInput(2, pair.as_ptr(), size_of::<INPUT>() as i32);
+            }
+            if units.peek().is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        return;
+    }
+
     let utf16_len = text.encode_utf16().count();
     let mut inputs: Vec<INPUT> = Vec::with_capacity((backspaces + utf16_len + 4) * 2);
 

@@ -3,7 +3,7 @@
 **Bộ gõ tiếng Việt tối giản, hiệu năng cao cho Windows** , không phụ thuộc thư viện hay DLL ngoài.  
 
 
-![Version](https://img.shields.io/badge/version-v1.3.2-8E0000)
+![Version](https://img.shields.io/badge/version-v1.3.3-8E0000)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-18181B)
 ![License](https://img.shields.io/badge/license-MIT-22C55E)
 
@@ -11,7 +11,7 @@
 
 ## Tải về & Sử dụng nhanh (Portable)
 
-1. Tải bản mới nhất tại **[GitHub Releases](https://github.com/mohoiroi/MKey/releases/latest)** (`MKey-v1.3.2-win64-portable.zip` hoặc trực tiếp `MKey.exe`).
+1. Tải bản mới nhất tại **[GitHub Releases](https://github.com/mohoiroi/MKey/releases/latest)** (`MKey-v1.3.3-win64-portable.zip` hoặc trực tiếp `MKey.exe`).
 2. Giải nén và chạy trực tiếp `MKey.exe` (không cần cài đặt).
 3. Tệp `config.json` sẽ tự động được tạo và lưu **ngay bên cạnh `MKey.exe`** — thuận tiện mang theo hoặc sao lưu toàn bộ cấu hình.
 
@@ -71,7 +71,7 @@ cargo build --release
 │   ├── state.rs            # Trạng thái dùng chung giữa Hook và UI
 │   ├── tray.rs             # Khay hệ thống Windows + menu Công cụ Clipboard + thông báo
 │   └── ui.rs               # Giao diện Win32 GDI/DWM
-└── tests/engine_tests.rs   # 23 bài kiểm thử tự động cho lõi bộ gõ, công cụ & cấu hình
+└── tests/engine_tests.rs   # 24 bài kiểm thử tự động cho lõi bộ gõ, công cụ & cấu hình
 ```
 
 ---
