@@ -12,7 +12,9 @@ use crate::engine::rules::{
     apply_tone_command, get_current_tone, is_method_command_char, normalize_uo_horn, parse_command,
     reposition_tone, ApplyOutcome, KeyCommand,
 };
-use crate::engine::syllable::{is_valid_complete_syllable, is_valid_partial_syllable};
+use crate::engine::syllable::{
+    is_non_vietnamese_structure, is_valid_complete_syllable, is_valid_partial_syllable,
+};
 
 const MAX_WORD_HISTORY: usize = 16;
 
@@ -267,8 +269,13 @@ impl VietEngine {
         let mut applied_command = false;
         let mut undone_command = false;
 
-        let can_try_command =
-            !self.config.spell_check || is_valid_partial_syllable(&self.rendered);
+        let can_try_command = if self.config.spell_check {
+            is_valid_partial_syllable(&self.rendered)
+        } else if self.config.smart_english_restore {
+            !is_non_vietnamese_structure(&self.rendered)
+        } else {
+            true
+        };
 
         if can_try_command {
             if let Some(cmd) = parse_command(
@@ -365,10 +372,14 @@ impl VietEngine {
             reposition_tone(&mut self.rendered, self.config.tone_style);
         }
 
-        if self.config.spell_check
-            && !self.restored
-            && !is_valid_partial_syllable(&self.rendered)
-        {
+        let invalid_now = if self.config.spell_check {
+            !is_valid_partial_syllable(&self.rendered)
+        } else if self.config.smart_english_restore {
+            is_non_vietnamese_structure(&self.rendered)
+        } else {
+            false
+        };
+        if !self.restored && invalid_now {
             if self.config.smart_english_restore && self.has_vietnamese_transform() {
                 self.rendered = self.raw_keys.clone();
             }
@@ -475,12 +486,16 @@ impl VietEngine {
         }
 
         // 2. Tự khôi phục từ tiếng Anh ở ranh giới từ
+        let invalid_complete = if self.config.spell_check {
+            !is_valid_complete_syllable(&self.rendered)
+        } else {
+            is_non_vietnamese_structure(&self.rendered)
+        };
         if self.config.vietnamese_enabled
-            && self.config.spell_check
             && self.config.smart_english_restore
             && !self.restored
             && self.has_vietnamese_transform()
-            && !is_valid_complete_syllable(&self.rendered)
+            && invalid_complete
         {
             let mut target = self.raw_keys.clone();
             target.push(delimiter);

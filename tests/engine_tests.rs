@@ -745,3 +745,20 @@ fn double_r_after_lo_undoes_to_lor_and_lora() {
         assert!(!is_adobe_app(Some("notepad.exe")));
     }
 }
+
+#[test]
+fn english_words_like_multipro_restore_even_when_spell_check_is_off() {
+    for spell_check in [true, false] {
+        let mut cfg = telex_config();
+        cfg.spell_check = spell_check;
+        cfg.smart_english_restore = true;
+        let mut engine = VietEngine::new(cfg);
+
+        assert_eq!(
+            simulate_typing(&mut engine, "multipro server word system "),
+            "multipro server word system ",
+            "failed with spell_check={}",
+            spell_check
+        );
+    }
+}

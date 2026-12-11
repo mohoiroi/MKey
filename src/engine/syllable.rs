@@ -142,6 +142,28 @@ fn onset_matches_vowel(onset: &str, vowel_cluster: &str) -> bool {
     }
 }
 
+/// Nhận diện các chuỗi chắc chắn mang cấu trúc từ tiếng Anh / đa âm tiết
+/// (dài > 7 ký tự, có nguyên âm thứ 2 sau phụ âm cuối như `multi`, `server`, `system`,
+/// hoặc phụ âm cuối không tồn tại trong tiếng Việt như `l`, `r`, `s`, `d`, `lt`, `st`...).
+/// Vẫn cho phép từ lóng/viết tắt 1 âm tiết như `kô`, `zì`, `fải` khi người dùng tắt `spell_check`.
+pub fn is_non_vietnamese_structure(chars: &[char]) -> bool {
+    if chars.is_empty() {
+        return false;
+    }
+    if chars.len() > 7 {
+        return true;
+    }
+    let parts = split_syllable(chars);
+    if parts.vowel_start == chars.len() {
+        return false;
+    }
+    if parts.has_vowel_after_coda {
+        return true;
+    }
+    let coda = str_lower_no_tone(&chars[parts.vowel_end..]);
+    !coda.is_empty() && !VALID_CODAS.contains(&coda.as_str())
+}
+
 /// Kiểm tra nhanh trong lúc đang gõ xem chuỗi ký tự còn có khả năng trở thành
 /// một âm tiết tiếng Việt hợp lệ hay không.
 pub fn is_valid_partial_syllable(chars: &[char]) -> bool {
