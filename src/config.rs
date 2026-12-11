@@ -47,7 +47,7 @@ impl InputMethod {
 }
 
 /// Bảng phím do người dùng tự định nghĩa khi chọn kiểu gõ `Custom`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomKeymap {
     pub acute: char,
     pub grave: char,
@@ -565,6 +565,8 @@ impl AppConfig {
     }
 
     pub fn save_to_path(&self, path: &std::path::Path) -> Result<(), String> {
+        static SAVE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _guard = SAVE_LOCK.lock();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }

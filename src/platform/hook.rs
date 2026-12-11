@@ -252,7 +252,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             if hotkey.win || hotkey.alt {
                 send_hotkey_mask_key();
             }
-            let exe = get_foreground_exe_name();
+            let exe = get_cached_exe();
             state.toggle_vietnamese_via_hotkey(exe.as_deref());
             return 1;
         }
@@ -302,7 +302,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     if let Some(ch) = map_printable_vk(vk, shift, caps_lock) {
         let (method, custom_keymap) = {
             let cfg = state.config.read();
-            (cfg.input_method, cfg.custom_keymap.clone())
+            (cfg.input_method, cfg.custom_keymap)
         };
 
         let is_word_or_cmd = ch.is_ascii_alphabetic()
@@ -420,14 +420,14 @@ fn handle_modifier_hotkey(
             if hotkey.win || hotkey.alt {
                 send_hotkey_mask_key();
             }
-            let exe = get_foreground_exe_name();
+            let exe = get_cached_exe();
             state.toggle_vietnamese_via_hotkey(exe.as_deref());
         } else if SINGLE_MOD_ARMED_VK.load(Ordering::SeqCst) == vk as isize {
             SINGLE_MOD_ARMED_VK.store(0, Ordering::SeqCst);
             if matches!(vk, VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU | VK_MENU) {
                 send_hotkey_mask_key();
             }
-            let exe = get_foreground_exe_name();
+            let exe = get_cached_exe();
             state.toggle_vietnamese_via_hotkey(exe.as_deref());
         }
     }

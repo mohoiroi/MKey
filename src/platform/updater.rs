@@ -172,7 +172,7 @@ fn download_and_stage_update(zip_url: &str) -> Result<(), String> {
         "Start-Sleep -Milliseconds 1200; \
          Expand-Archive -Path '{zip}' -DestinationPath '{stage}' -Force; \
          $newExe = Get-ChildItem -Path '{stage}' -Filter 'MKey.exe' -Recurse | Select-Object -First 1; \
-         if ($newExe) {{ Copy-Item -Path $newExe.FullName -Destination '{dst}' -Force; Start-Process -FilePath '{dst}' }}; \
+         if ($newExe) {{ Copy-Item -Path $newExe.FullName -Destination '{dst}' -Force; Start-Process -FilePath '{dst}' -ArgumentList '--wait-restart' }}; \
          Remove-Item -Path '{stage}' -Recurse -Force -ErrorAction SilentlyContinue",
         zip = zip_path.display().to_string().replace('\'', "''"),
         stage = tmp_dir.display().to_string().replace('\'', "''"),
@@ -216,8 +216,9 @@ fn winhttp_get_bytes(url: &str, github_api: bool) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WinHttpSendRequest, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE,
     };
 
     let stripped = url
@@ -249,6 +250,8 @@ fn winhttp_get_bytes(url: &str, github_api: bool) -> Result<Vec<u8>, String> {
         if h_session.is_null() {
             return Err("Không khởi tạo được kết nối".into());
         }
+        // Giới hạn timeout hợp lý (resolve 5s, connect 5s, send 8s, receive 15s) tránh treo luồng kiểm tra cập nhật
+        let _ = WinHttpSetTimeouts(h_session, 5_000, 5_000, 8_000, 15_000);
 
         let h_connect = WinHttpConnect(h_session, host_w.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0);
         if h_connect.is_null() {
@@ -323,7 +326,10 @@ fn winhttp_get_bytes(url: &str, github_api: bool) -> Result<Vec<u8>, String> {
             data.resize(start + avail as usize, 0);
             let mut read: u32 = 0;
             if WinHttpReadData(h_req, data[start..].as_mut_ptr() as *mut _, avail, &mut read) == 0 {
-                break;
+                WinHttpCloseHandle(h_req);
+                WinHttpCloseHandle(h_connect);
+                WinHttpCloseHandle(h_session);
+                return Err("Tải xuống bị gián đoạn".into());
             }
             data.truncate(start + read as usize);
             if read == 0 {
