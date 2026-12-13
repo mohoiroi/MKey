@@ -396,11 +396,11 @@ pub struct AppConfig {
     /// Phát âm thanh nhẹ khi chuyển chế độ Việt / Anh.
     #[serde(default = "default_true")]
     pub switch_sound: bool,
-    /// Sửa lỗi gợi ý thanh địa chỉ trình duyệt / Excel bằng ký tự rỗng 0x202F.
+    /// Sửa lỗi gợi ý thanh địa chỉ trình duyệt / Excel.
     #[serde(default = "default_true")]
     pub fix_recommend_browser: bool,
     /// Chế độ sửa lỗi riêng cho Chromium (Chrome, Edge, Brave, Cốc Cốc) bằng Shift+Left.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub fix_chromium_browser: bool,
     /// Bật tính năng gõ tắt (Macro).
     #[serde(default = "default_true")]
@@ -457,7 +457,7 @@ impl Default for AppConfig {
             smart_switch_key: true,
             switch_sound: true,
             fix_recommend_browser: true,
-            fix_chromium_browser: false,
+            fix_chromium_browser: true,
             macro_enabled: true,
             macro_when_english: false,
             hotkey: CustomHotkey::ctrl_shift(),

@@ -1,7 +1,7 @@
 use std::mem::size_of;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, VK_BACK, VK_LEFT, VK_LSHIFT,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_BACK, VK_LEFT, VK_LSHIFT, VK_RSHIFT,
 };
 
 /// Giá trị nhận diện đặc biệt gắn vào `dwExtraInfo` của các phím do VietKey-RS phát ra
@@ -10,22 +10,28 @@ pub const MKEY_EXTRA_INFO: usize = 0x4D4B_4559; // "MKEY"
 
 const CHROMIUM_BROWSERS: &[&str] = &[
     "chrome.exe",
+    "chromium.exe",
     "msedge.exe",
     "brave.exe",
     "coccoc.exe",
     "browser.exe",
     "opera.exe",
     "vivaldi.exe",
+    "arc.exe",
+    "thorium.exe",
 ];
 
 const BROWSER_OR_EXCEL_APPS: &[&str] = &[
     "chrome.exe",
+    "chromium.exe",
     "msedge.exe",
     "brave.exe",
     "coccoc.exe",
     "browser.exe",
     "opera.exe",
     "vivaldi.exe",
+    "arc.exe",
+    "thorium.exe",
     "firefox.exe",
     "excel.exe",
 ];
@@ -79,7 +85,7 @@ pub fn send_hotkey_mask_key() {
 /// trong **MỘT lệnh `SendInput` nguyên tử duy nhất** để Windows không bao giờ chèn xen phím gõ nhanh
 /// của người dùng vào giữa Backspace và ký tự thay thế (khắc phục triệt để lỗi lặp từ / loạn dấu).
 pub fn send_replacement(
-    mut backspaces: usize,
+    backspaces: usize,
     text: &str,
     fix_recommend_browser: bool,
     fix_chromium_browser: bool,
@@ -111,20 +117,59 @@ pub fn send_replacement(
         return;
     }
 
+    let shift_already_down = unsafe {
+        (GetAsyncKeyState(VK_LSHIFT as i32) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(VK_RSHIFT as i32) as u16 & 0x8000) != 0
+    };
+    let inputs = build_replacement_inputs(
+        backspaces,
+        text,
+        fix_recommend_browser,
+        fix_chromium_browser,
+        active_exe,
+        shift_already_down,
+    );
+
+    if !inputs.is_empty() {
+        unsafe {
+            SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
+        }
+    }
+}
+
+/// Dựng danh sách sự kiện `INPUT` nguyên tử cho một lần thay thế văn bản.
+///
+/// - Trên trình duyệt Chromium (Chrome, Edge, Brave, Cốc Cốc, Opera, Vivaldi, Arc...):
+///   luôn dùng `Shift + Left` thay vì chèn ký tự khoảng trắng `0x202F` + tăng thêm 1 Backspace.
+///   Cách `0x202F` khiến các ô nhập web lọc khoảng trắng / `.trim()` (VD: Cloudflare Dashboard,
+///   ô nhập domain/email/URL/React controlled input) xóa bỏ `0x202F` rồi nhận thừa 1 Backspace,
+///   làm mất ký tự đứng trước (VD: gõ `d` + `o` + `o` thành `ô`, mất chữ `d`).
+/// - Trên Firefox / Excel: dùng `0x200C` (Zero-Width Non-Joiner, không thuộc nhóm khoảng trắng `\s`)
+///   để vừa hủy gợi ý autocomplete vừa không bị `.trim()` / regex `\s` loại bỏ.
+fn build_replacement_inputs(
+    mut backspaces: usize,
+    text: &str,
+    fix_recommend_browser: bool,
+    fix_chromium_browser: bool,
+    active_exe: Option<&str>,
+    shift_already_down: bool,
+) -> Vec<INPUT> {
     let utf16_len = text.encode_utf16().count();
     let mut inputs: Vec<INPUT> = Vec::with_capacity((backspaces + utf16_len + 4) * 2);
 
-    // Chỉ áp dụng cơ chế phá autocomplete cho trình duyệt / Excel (không bơm 0x202F vào Notepad, Chat, IDE, Terminal...)
-    if backspaces > 0 && fix_recommend_browser && is_browser_or_excel(active_exe) {
-        if fix_chromium_browser && is_chromium_browser(active_exe) {
-            // Chế độ Chromium: gửi Shift + Left để bôi đen ký tự cuối & hủy gợi ý
-            push_shift_left(&mut inputs);
-            if backspaces == 1 {
+    if backspaces > 0 {
+        let is_chromium = is_chromium_browser(active_exe);
+        if is_chromium && (fix_recommend_browser || fix_chromium_browser) {
+            // Chế độ Chromium: gửi Shift + Left để bôi đen ký tự cuối (và gom cả phần gợi ý Omnibox nếu có).
+            // Không bơm ký tự giả và không cộng thêm Backspace nên không bao giờ xóa nhầm ký tự phía trước.
+            push_shift_left(&mut inputs, shift_already_down);
+            if backspaces == 1 && !text.is_empty() {
                 backspaces = 0;
             }
-        } else {
-            // Chèn ký tự rỗng 0x202F rồi tăng thêm 1 Backspace để xóa sạch phần gợi ý autocomplete
-            push_unicode_unit(&mut inputs, 0x202F);
+        } else if fix_recommend_browser && is_browser_or_excel(active_exe) {
+            // Firefox / Excel: chèn U+200C (ZWNJ, không phải whitespace nên không bị `.trim()` xóa)
+            // rồi tăng thêm 1 Backspace để hủy phần gợi ý autocomplete.
+            push_unicode_unit(&mut inputs, 0x200C);
             backspaces += 1;
         }
     }
@@ -140,11 +185,7 @@ pub fn send_replacement(
         push_unicode_unit(&mut inputs, unit);
     }
 
-    if !inputs.is_empty() {
-        unsafe {
-            SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
-        }
-    }
+    inputs
 }
 
 #[inline]
@@ -154,11 +195,15 @@ fn push_unicode_unit(inputs: &mut Vec<INPUT>, code_unit: u16) {
 }
 
 #[inline]
-fn push_shift_left(inputs: &mut Vec<INPUT>) {
-    inputs.push(make_vk_input(VK_LSHIFT, false, 0));
+fn push_shift_left(inputs: &mut Vec<INPUT>, shift_already_down: bool) {
+    if !shift_already_down {
+        inputs.push(make_vk_input(VK_LSHIFT, false, 0));
+    }
     inputs.push(make_vk_input(VK_LEFT, false, KEYEVENTF_EXTENDEDKEY));
     inputs.push(make_vk_input(VK_LEFT, true, KEYEVENTF_EXTENDEDKEY));
-    inputs.push(make_vk_input(VK_LSHIFT, true, 0));
+    if !shift_already_down {
+        inputs.push(make_vk_input(VK_LSHIFT, true, 0));
+    }
 }
 
 fn make_vk_input(vk: u16, key_up: bool, extra_flags: u32) -> INPUT {
@@ -188,5 +233,82 @@ fn make_unicode_input(code_unit: u16, key_up: bool) -> INPUT {
                 dwExtraInfo: MKEY_EXTRA_INFO,
             },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key_events(inputs: &[INPUT]) -> Vec<(u16, u16, u32)> {
+        inputs
+            .iter()
+            .map(|inp| unsafe { (inp.Anonymous.ki.wVk, inp.Anonymous.ki.wScan, inp.Anonymous.ki.dwFlags) })
+            .collect()
+    }
+
+    #[test]
+    fn chromium_uses_shift_left_even_when_legacy_flag_false() {
+        // Mô phỏng gõ `do` + `o` -> `dô` (backspaces = 1, text = "ô") trên Edge/Chrome
+        // với config cũ (fix_recommend_browser = true, fix_chromium_browser = false).
+        let inputs = build_replacement_inputs(1, "ô", true, false, Some("msedge.exe"), false);
+        let events = key_events(&inputs);
+
+        // Phải dùng Shift+Left + 'ô', không chèn 0x202F và không gửi Backspace thừa
+        assert_eq!(events.len(), 6);
+        assert_eq!(events[0], (VK_LSHIFT, 0, 0));
+        assert_eq!(events[1], (VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY));
+        assert_eq!(events[2], (VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
+        assert_eq!(events[3], (VK_LSHIFT, 0, KEYEVENTF_KEYUP));
+        assert_eq!(events[4], (0, 'ô' as u16, KEYEVENTF_UNICODE));
+        assert_eq!(events[5], (0, 'ô' as u16, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+    }
+
+    #[test]
+    fn chromium_preserves_held_shift() {
+        // Khi người dùng đang giữ Shift gõ chữ HOA `DO` + `O` -> `DÔ`
+        let inputs = build_replacement_inputs(1, "Ô", true, true, Some("chrome.exe"), true);
+        let events = key_events(&inputs);
+
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0], (VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY));
+        assert_eq!(events[1], (VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
+        assert_eq!(events[2], (0, 'Ô' as u16, KEYEVENTF_UNICODE));
+        assert_eq!(events[3], (0, 'Ô' as u16, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+    }
+
+    #[test]
+    fn chromium_multi_backspace_keeps_exact_count() {
+        // `dô` -> `đô`: backspaces = 2, text = "đô"
+        // Shift+Left bôi đen `ô`, Backspace #1 xóa `ô`, Backspace #2 xóa `d`, rồi chèn `đô`
+        let inputs = build_replacement_inputs(2, "đô", true, true, Some("msedge.exe"), false);
+        let events = key_events(&inputs);
+
+        let back_downs = events.iter().filter(|&&(vk, _, f)| vk == VK_BACK && f == 0).count();
+        assert_eq!(back_downs, 2);
+        assert!(events.iter().all(|&(_, scan, _)| scan != 0x202F));
+    }
+
+    #[test]
+    fn firefox_uses_non_whitespace_zwnj_instead_of_202f() {
+        let inputs = build_replacement_inputs(1, "ô", true, false, Some("firefox.exe"), false);
+        let events = key_events(&inputs);
+
+        assert_eq!(events[0], (0, 0x200C, KEYEVENTF_UNICODE));
+        assert!(events.iter().all(|&(_, scan, _)| scan != 0x202F));
+        let back_downs = events.iter().filter(|&&(vk, _, f)| vk == VK_BACK && f == 0).count();
+        assert_eq!(back_downs, 2);
+    }
+
+    #[test]
+    fn non_browser_sends_plain_backspaces() {
+        let inputs = build_replacement_inputs(1, "ô", true, true, Some("notepad.exe"), false);
+        let events = key_events(&inputs);
+
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0], (VK_BACK, 0, 0));
+        assert_eq!(events[1], (VK_BACK, 0, KEYEVENTF_KEYUP));
+        assert_eq!(events[2], (0, 'ô' as u16, KEYEVENTF_UNICODE));
+        assert_eq!(events[3], (0, 'ô' as u16, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
     }
 }
